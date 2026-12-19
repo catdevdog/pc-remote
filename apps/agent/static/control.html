@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>PC Remote</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #111318; --panel: #181b22; --panel2: #1f232c; --line: #2a2f3a;
+    --text: #e8eaf0; --muted: #9aa1b2; --accent: #3b82f6; --accent-soft: #3b82f622;
+    --good: #22c55e; --warn: #f59e0b; --bad: #ef4444;
+    font-family: 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif; font-size: 14px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
+  nav { width: 196px; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 18px 12px; gap: 4px; }
+  .brand { font-weight: 700; font-size: 16px; padding: 0 10px 2px; }
+  .pcname { color: var(--muted); font-size: 12px; padding: 0 10px 16px; word-break: break-all; }
+  nav button { all: unset; cursor: pointer; padding: 9px 12px; border-radius: 8px; color: var(--muted); display: flex; align-items: center; gap: 10px; }
+  nav button:hover { background: var(--panel2); color: var(--text); }
+  nav button.active { background: var(--accent-soft); color: var(--text); font-weight: 600; }
+  nav .spacer { flex: 1; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--panel2); color: var(--muted); margin: 0 6px; }
+  .pill::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .pill.on { color: var(--text); } .pill.on::before { background: var(--good); }
+  main { flex: 1; overflow: auto; padding: 28px 32px 40px; }
+  section { display: none; max-width: 860px; } section.active { display: block; }
+  h1 { font-size: 20px; margin: 0 0 4px; } .sub { color: var(--muted); margin: 0 0 20px; }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; }
+  .status { display: flex; align-items: center; gap: 16px; }
+  .status .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+  .status.on .dot { background: var(--good); box-shadow: 0 0 0 6px #22c55e22; }
+  .status .title { font-size: 17px; font-weight: 600; }
+  .status .desc { color: var(--muted); margin-top: 2px; }
+  .status .grow { flex: 1; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 16px; }
+  .qr { display: flex; gap: 14px; align-items: center; }
+  .qr img { width: 112px; height: 112px; background: #fff; border-radius: 8px; padding: 4px; flex: 0 0 auto; }
+  .qr .ip { font-family: Consolas, ui-monospace, monospace; font-size: 15px; margin: 4px 0; word-break: break-all; }
+  .tag { font-size: 11px; padding: 2px 8px; border-radius: 4px; background: var(--accent-soft); color: #93c5fd; }
+  .muted { color: var(--muted); } .small { font-size: 12px; }
+  button.btn { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); cursor: pointer; }
+  button.btn:hover { border-color: #3a4150; }
+  button.btn.primary { background: var(--accent); border-color: var(--accent); }
+  button.btn.danger { color: #fca5a5; }
+  button.btn:disabled { opacity: .45; cursor: default; }
+  table { border-collapse: collapse; width: 100%; }
+  th { text-align: left; font-weight: 500; color: var(--muted); padding: 8px 6px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+  td { padding: 10px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  td.mono, .mono { font-family: Consolas, ui-monospace, monospace; font-size: 12.5px; word-break: break-all; }
+  td.actions { text-align: right; white-space: nowrap; }
+  td input { font: inherit; background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; width: 100%; }
+  .empty { color: var(--muted); padding: 18px 4px; }
+  .setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .setting:last-child { border-bottom: 0; }
+  .setting .label { font-weight: 500; } .setting .help { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+  .switch { position: relative; width: 44px; height: 24px; flex: 0 0 auto; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span { position: absolute; inset: 0; background: #3a4050; border-radius: 999px; transition: .15s; cursor: pointer; }
+  .switch span::before { content: ''; position: absolute; width: 18px; height: 18px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .15s; }
+  .switch input:checked + span { background: var(--accent); }
+  .switch input:checked + span::before { transform: translateX(20px); }
+  select { font: inherit; background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+  .stats th { width: 38%; border: 0; padding: 4px 0; } .stats td { border: 0; padding: 4px 0; }
+  .good { color: var(--good); } .bad { color: var(--bad); }
+  #logs { max-height: 300px; overflow: auto; font-family: Consolas, ui-monospace, monospace; font-size: 11.5px; line-height: 1.55; }
+  .log.warn { color: var(--warn); } .log.error { color: var(--bad); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .notice { background: #f59e0b18; border: 1px solid #f59e0b55; color: #fcd34d; border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
+</style>
+</head>
+<body>
+  <nav>
+    <div class="brand">PC Remote</div>
+    <div class="pcname" id="pcname"></div>
+    <button data-tab="connect" class="active">연결</button>
+    <button data-tab="devices">기기</button>
+    <button data-tab="settings">설정</button>
+    <button data-tab="diag">진단</button>
+    <div class="spacer"></div>
+    <span class="pill" id="pill">대기 중</span>
+    <div class="small muted" id="version" style="padding: 10px 10px 0"></div>
+  </nav>
+
+  <main>
+    <section id="tab-connect" class="active">
+      <h1>연결</h1>
+      <p class="sub">폰에서 PC Remote 앱을 열면 같은 네트워크의 이 PC가 목록에 나타납니다.</p>
+      <div class="notice" id="client-warning" hidden>폰 클라이언트 파일이 없습니다. 프로그램을 다시 설치하세요.</div>
+
+      <div class="card">
+        <div class="status" id="status">
+          <div class="dot"></div>
+          <div class="grow">
+            <div class="title" id="status-title">대기 중</div>
+            <div class="desc" id="status-desc">연결을 기다리고 있습니다.</div>
+          </div>
+          <button class="btn danger" id="btn-disconnect" disabled>연결 끊기</button>
+        </div>
+      </div>
+
+      <div class="grid2">
+        <div class="card" id="apk-card" hidden>
+          <h2>폰 앱 설치</h2>
+          <div class="qr"><img id="apk-qr" alt="앱 설치 QR">
+            <div><div class="small muted">폰 카메라로 QR을 찍어 APK를 받은 뒤 설치하세요. 폰이 이 PC와 같은 Wi-Fi나 핫스팟에 연결돼 있어야 합니다.</div></div>
+          </div>
+        </div>
+        <div class="card">
+          <h2>브라우저로 접속</h2>
+          <div id="addresses"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-devices">
+      <h1>기기</h1>
+      <p class="sub">한 번 허용한 기기는 다음부터 바로 연결됩니다. 해제하면 다시 허용해야 연결할 수 있습니다.</p>
+      <div class="card">
+        <table>
+          <thead><tr><th>이름</th><th>등록</th><th>마지막 연결</th><th>IP</th><th></th></tr></thead>
+          <tbody id="devices"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="tab-settings">
+      <h1>설정</h1>
+      <p class="sub">바로 저장됩니다. 화질은 다음 연결부터 적용되고, 폰 앱에서도 바꿀 수 있습니다.</p>
+      <div class="card">
+        <div class="setting"><div><div class="label">Windows 시작 시 자동 실행</div><div class="help">로그인하면 트레이에서 조용히 실행됩니다.</div></div>
+          <label class="switch"><input type="checkbox" id="s-autoStart"><span></span></label></div>
+        <div class="setting"><div><div class="label">자동 실행 때 창 숨기기</div><div class="help">자동 실행 시 창을 띄우지 않고 트레이 아이콘만 표시합니다.</div></div>
+          <label class="switch"><input type="checkbox" id="s-startHidden"><span></span></label></div>
+        <div class="setting"><div><div class="label">클립보드 동기화</div><div class="help">연결 중에 PC에서 복사한 텍스트를 폰으로 보냅니다.</div></div>
+          <label class="switch"><input type="checkbox" id="s-clipboardSync"><span></span></label></div>
+        <div class="setting"><div><div class="label">연결 알림</div><div class="help">기기가 연결되면 Windows 알림을 띄웁니다.</div></div>
+          <label class="switch"><input type="checkbox" id="s-notifyOnConnect"><span></span></label></div>
+        <div class="setting"><div><div class="label">기본 화질</div><div class="help">속도: 720p·6Mbps, 균형: 1080p·15Mbps, 화질: 1440p·25Mbps(글자 선명)</div></div>
+          <select id="s-defaultPreset"><option value="speed">속도</option><option value="balanced">균형</option><option value="quality">화질</option></select></div>
+        <div class="setting"><div><div class="label">코덱(고급)</div><div class="help">기본 H264. 하드웨어 인코딩이 안 될 때 바꿔 보세요.</div></div>
+          <select id="s-codec"><option>H264</option><option>VP8</option><option>VP9</option><option>AV1</option></select></div>
+      </div>
+    </section>
+
+    <section id="tab-diag">
+      <h1>진단</h1>
+      <p class="sub">연결 중일 때 1초마다 갱신됩니다.</p>
+      <div class="card"><table class="stats" id="stats"></table></div>
+      <div class="row" style="margin-bottom:16px">
+        <button class="btn" id="btn-clock">지연 측정 시계</button>
+        <button class="btn" id="btn-internals">webrtc-internals</button>
+        <button class="btn" id="btn-logs">로그 폴더 열기</button>
+      </div>
+      <div class="card"><h2>로그</h2><div id="logs"></div></div>
+    </section>
+  </main>
+
+  <script src="../dist/control.js"></script>
+</body>
+</html>

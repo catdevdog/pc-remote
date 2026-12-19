@@ -1,0 +1,30 @@
+{
+  "name": "@pcremote/client",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "폰 웹 클라이언트 (React)",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/clipboard": "^9.0.2",
+    "@capacitor/core": "^9.2.0",
+    "@noble/hashes": "^2.5.1",
+    "@pcremote/protocol": "*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^5.9.0",
+    "vite": "^8.4.4"
+  },
+  "license": "MIT",
+  "author": "catdevdog"
+}

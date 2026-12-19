@@ -1,0 +1,26 @@
+{
+  "name": "pc-remote",
+  "private": true,
+  "version": "1.0.0",
+  "description": "폰에서 Windows PC 화면을 보고 조작하는 원격 제어 앱 (같은 Wi-Fi·핫스팟)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @pcremote/client && npm run build -w @pcremote/agent",
+    "start": "npm run build && npm run start -w @pcremote/agent",
+    "typecheck": "npm run typecheck -w @pcremote/protocol && npm run typecheck -w @pcremote/client && npm run typecheck -w @pcremote/agent",
+    "smoke": "npm run build && npm run smoke -w @pcremote/agent"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/catdevdog/pc-remote.git"
+  },
+  "homepage": "https://github.com/catdevdog/pc-remote",
+  "license": "MIT",
+  "author": "catdevdog"
+}

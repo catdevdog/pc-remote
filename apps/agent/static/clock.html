@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>지연 측정 시계</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #fff; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; font-family: Consolas, ui-monospace, monospace; }
+  #t { font-size: 96px; font-variant-numeric: tabular-nums; letter-spacing: 2px; }
+  p { color: #aaa; font-family: system-ui, 'Malgun Gothic', sans-serif; font-size: 14px; margin: 8px 16px; text-align: center; }
+</style>
+</head>
+<body>
+  <div id="t">00.000</div>
+  <p>PC 모니터와 폰 화면을 한 장에 함께 찍고, 두 숫자의 차이를 기록하세요. 5~10장 찍어 평균을 냅니다.</p>
+  <script src="clock.js"></script>
+</body>
+</html>

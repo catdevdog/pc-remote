@@ -1,0 +1,13 @@
+{
+  "appId": "io.github.catdevdog.pcremote",
+  "appName": "PC Remote",
+  "webDir": "../client/dist",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "captureInput": false
+  }
+}

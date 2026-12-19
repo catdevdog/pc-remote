@@ -1,0 +1,33 @@
+{
+  "name": "@pcremote/agent",
+  "productName": "PC Remote",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PC Remote Windows 앱 (Electron)",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "electron .",
+    "typecheck": "tsc -p tsconfig.json",
+    "smoke": "electron test/smoke.js",
+    "package:win": "node scripts/package-win.mjs"
+  },
+  "dependencies": {
+    "@pcremote/protocol": "*",
+    "koffi": "^3.5.1",
+    "qrcode": "^1.5.4",
+    "ws": "^8.23.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/qrcode": "^1.5.6",
+    "@types/ws": "^8.18.2",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "resedit": "^3.1.1",
+    "typescript": "^5.9.0"
+  },
+  "license": "MIT",
+  "author": "catdevdog"
+}

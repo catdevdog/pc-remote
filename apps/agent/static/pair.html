@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>새 기기 연결 요청</title>
+<style>
+  :root { color-scheme: dark; font-family: 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif; }
+  body { margin: 0; background: #111318; color: #e8eaf0; height: 100vh; display: flex; flex-direction: column; padding: 24px 26px; box-sizing: border-box; }
+  h1 { font-size: 17px; margin: 0 0 6px; }
+  .muted { color: #9aa1b2; font-size: 13px; line-height: 1.5; }
+  .device { margin: 18px 0 6px; font-size: 16px; font-weight: 600; word-break: break-all; }
+  .code { font-family: Consolas, ui-monospace, monospace; font-size: 44px; letter-spacing: 10px; text-align: center; margin: 14px 0 6px; padding: 10px; border-radius: 12px; background: #1f232c; border: 1px solid #2a2f3a; }
+  .spacer { flex: 1; }
+  .row { display: flex; gap: 10px; }
+  button { flex: 1; font: inherit; font-size: 15px; padding: 11px; border-radius: 10px; border: 1px solid #2a2f3a; background: #1f232c; color: #e8eaf0; cursor: pointer; }
+  button.ok { background: #3b82f6; border-color: #3b82f6; font-weight: 600; }
+  #left { text-align: center; margin-top: 10px; }
+</style>
+</head>
+<body>
+  <h1>새 기기가 이 PC를 제어하려고 합니다</h1>
+  <div class="muted">폰 화면에 보이는 숫자와 아래 숫자가 같을 때만 허용하세요. 허용하면 이 기기는 다음부터 바로 연결됩니다.</div>
+  <div class="device" id="device">-</div>
+  <div class="muted" id="remote"></div>
+  <div class="code" id="code">----</div>
+  <div class="spacer"></div>
+  <div class="row">
+    <button id="deny">거부</button>
+    <button id="allow" class="ok">허용</button>
+  </div>
+  <div class="muted" id="left"></div>
+  <script src="../dist/pair.js"></script>
+</body>
+</html>

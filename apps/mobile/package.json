@@ -1,0 +1,20 @@
+{
+  "name": "@pcremote/mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "안드로이드 앱 (Capacitor). 웹 클라이언트(apps/client)를 감싼다",
+  "scripts": {
+    "sync": "npm run build -w @pcremote/client && cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/clipboard": "^9.0.2",
+    "@capacitor/core": "^9.2.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.0"
+  },
+  "license": "MIT",
+  "author": "catdevdog"
+}
