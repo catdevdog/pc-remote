@@ -9,6 +9,7 @@ import {
   dialog,
   ipcMain,
   nativeImage,
+  nativeTheme,
   powerSaveBlocker,
   safeStorage,
   screen,
@@ -532,7 +533,7 @@ function onSessionStart(s: SessionInfo) {
   startSessionTimers();
   log('info', `세션 시작: ${s.deviceName} (${s.remote}, ${s.route === 'tailscale' ? '외부/Tailscale' : 'LAN'}, 화질 ${preset})`);
   // 외부 연결은 설정과 관계없이 항상 알린다
-  if (s.route === 'tailscale') notify('외부에서 원격 연결됨', `${s.deviceName}이(가) Tailscale(${s.remote})로 이 PC를 제어하고 있습니다.`, showMain);
+  if (s.route === 'tailscale') notify('밖에서 원격 연결됨', `${s.deviceName}이(가) Tailscale(${s.remote})로 이 PC를 제어하고 있습니다.`, showMain);
   else if (cfg.settings.notifyOnConnect) notify('원격 연결됨', `${s.deviceName}에서 이 PC를 제어하고 있습니다.`, showMain);
   updateTray();
   void pushState();
@@ -656,7 +657,7 @@ function showMain() {
     title: 'PC Remote',
     autoHideMenuBar: true,
     icon: path.join(RES_DIR, 'icon.png'),
-    backgroundColor: '#111318',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1d1f23' : '#e5e6e0',
     webPreferences: {
       preload: path.join(__dirname, 'preload-control.js'),
       contextIsolation: true,

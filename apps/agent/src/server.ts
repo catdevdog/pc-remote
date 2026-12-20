@@ -252,7 +252,7 @@ export function startSignalServer(opts: {
           }
           if (route === 'tailscale' && !opts.policy().allowExternal) {
             events.log('warn', `외부 접속 거부(설정에서 꺼짐): ${remote}`);
-            return deny('external-off', '이 PC는 외부 접속을 허용하지 않습니다. PC Remote 설정에서 외부 접속을 켜세요.');
+            return deny('external-off', '이 PC는 밖에서 접속을 허용하지 않습니다. PC의 PC Remote 설정에서 밖에서 접속 허용을 켜세요.');
           }
           const deviceName = typeof msg.deviceName === 'string' ? msg.deviceName.slice(0, 60) : '';
           const hello: HelloMsg = { ...msg, deviceName };

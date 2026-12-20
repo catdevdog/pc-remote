@@ -1,7 +1,7 @@
 // 에이전트(PC)와 클라이언트(폰)가 공유하는 메시지 규격.
 // 이 파일이 바뀌면 양쪽을 같이 다시 빌드한다.
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 export const DEFAULT_PORT = 8787;
 /** UDP 탐색 포트. 폰이 브로드캐스트하면 에이전트가 응답한다 */
 export const DISCOVERY_PORT = 8788;
@@ -27,6 +27,27 @@ export const KEY_NAMES = [
   'a', 'c', 'd', 'e', 'l', 'r', 's', 't', 'v', 'w', 'x', 'y', 'z',
 ] as const;
 export type KeyName = (typeof KEY_NAMES)[number];
+
+/**
+ * 실제 키보드(블루투스·USB)로 보낼 수 있는 키. 값은 KeyboardEvent.code.
+ * PC는 물리 키 위치(스캔코드)로 입력하므로 PC의 입력기(한/영 상태)를 그대로 따른다.
+ * Lang1 = 한/영, Lang2 = 한자.
+ */
+export const KB_CODES = [
+  'Escape', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+  'Backquote', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0',
+  'Minus', 'Equal', 'Backspace', 'Tab',
+  'KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY', 'KeyU', 'KeyI', 'KeyO', 'KeyP', 'BracketLeft', 'BracketRight', 'Backslash',
+  'CapsLock', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'KeyH', 'KeyJ', 'KeyK', 'KeyL', 'Semicolon', 'Quote', 'Enter',
+  'ShiftLeft', 'IntlBackslash', 'KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'KeyN', 'KeyM', 'Comma', 'Period', 'Slash', 'IntlRo', 'ShiftRight',
+  'ControlLeft', 'MetaLeft', 'AltLeft', 'Space', 'AltRight', 'MetaRight', 'ContextMenu', 'ControlRight',
+  'Lang1', 'Lang2', 'IntlYen',
+  'PrintScreen', 'ScrollLock', 'Pause', 'Insert', 'Home', 'PageUp', 'Delete', 'End', 'PageDown',
+  'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight',
+  'NumLock', 'NumpadDivide', 'NumpadMultiply', 'NumpadSubtract', 'NumpadAdd', 'NumpadEnter', 'NumpadDecimal',
+  'Numpad0', 'Numpad1', 'Numpad2', 'Numpad3', 'Numpad4', 'Numpad5', 'Numpad6', 'Numpad7', 'Numpad8', 'Numpad9',
+] as const;
+export type KbCode = (typeof KB_CODES)[number];
 
 export type QualityPreset = 'saver' | 'speed' | 'balanced' | 'quality';
 export const QUALITY_PRESET_ORDER: readonly QualityPreset[] = ['saver', 'speed', 'balanced', 'quality'];
@@ -65,6 +86,8 @@ export type InputMsg =
   | { t: 'text'; s: string }
   /** 키 한 번(조합키 포함). 예: {k:'c', mods:['ctrl']} */
   | { t: 'key'; k: KeyName; mods?: KeyName[] }
+  /** 실제 키보드의 키 누름/뗌(자동 반복은 누름이 여러 번 온다) */
+  | { t: 'kb'; code: KbCode; down: boolean }
   /** 눌린 키·버튼 전부 떼기 */
   | { t: 'release-all' }
   /** 폰 클립보드 → PC 클립보드 */

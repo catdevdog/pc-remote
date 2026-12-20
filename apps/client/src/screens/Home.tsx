@@ -81,68 +81,80 @@ export function Home({ onConnect }: { onConnect(t: Target): void }) {
     void refresh();
   };
 
+  const statusOf = (i: Item) =>
+    i.online ? (i.kind === 'tailscale' ? '밖에서 연결(Tailscale)' : '켜짐') : i.online === false ? '꺼짐' : '확인 중';
+
   return (
     <div className="home">
-      <header className="home-head">
-        <div>
+      <div className="home-inner">
+        <header className="home-head">
           <h1>PC Remote</h1>
-          <p className="muted">PC에서 PC Remote를 켜고, 폰을 같은 Wi-Fi나 PC 모바일 핫스팟에 연결하세요. 밖에서는 Tailscale로 연결됩니다.</p>
-        </div>
-        <button className="btn" onClick={() => void refresh()} disabled={scanning}>
-          {scanning ? '찾는 중…' : '새로 찾기'}
-        </button>
-      </header>
+          <button className="btn" onClick={() => void refresh()} disabled={scanning}>
+            {scanning ? '찾는 중' : '새로 찾기'}
+          </button>
+        </header>
+        <p className="lede">PC에서 PC Remote를 켜고, 폰을 같은 Wi-Fi나 PC 핫스팟에 연결하세요. 밖에서는 Tailscale로 연결됩니다.</p>
 
-      <ul className="pc-list">
-        {items.map((i) => (
-          <li key={i.agentId} className="pc-item">
-            <button className="pc" onClick={() => onConnect({ host: i.host, port: i.port })}>
-              <span className={`dot${i.online ? ' on' : i.online === false ? ' off' : ''}`} />
-              <span className="pc-text">
-                <span className="pc-name">{i.name}</span>
-                <span className="pc-sub">
-                  {i.host}
-                  {i.port !== DEFAULT_PORT ? `:${i.port}` : ''} · {i.online ? (i.kind === 'tailscale' ? '외부(Tailscale)' : '켜짐') : i.online === false ? '꺼짐' : '확인 중'}
-                  {i.paired ? ' · 등록됨' : ' · 처음 연결'}
+        <ul className="pcs">
+          {items.map((i) => (
+            <li key={i.agentId} className="pc-row">
+              <button className="pc" onClick={() => onConnect({ host: i.host, port: i.port })}>
+                <span className={`lamp${i.online ? ' ready' : i.online === undefined ? ' wait blink' : ''}`} />
+                <span className="pc-text">
+                  <span className="pc-name">{i.name}</span>
+                  <span className="pc-sub">
+                    <span>
+                      {i.host}
+                      {i.port !== DEFAULT_PORT ? `:${i.port}` : ''}
+                    </span>
+                    <span>{statusOf(i)}</span>
+                    {!i.paired && <span>처음 연결</span>}
+                  </span>
                 </span>
-              </span>
-            </button>
-            {i.paired && (
-              <button className="icon-btn" onClick={() => forget(i)} aria-label="등록 지우기">
-                ✕
               </button>
-            )}
-          </li>
-        ))}
-      </ul>
+              {i.paired && (
+                <button className="icon-btn" onClick={() => forget(i)} aria-label={`${i.name} 등록 지우기`}>
+                  ✕
+                </button>
+              )}
+            </li>
+          ))}
+          {!scanning && items.length === 0 && (
+            <li className="empty">
+              <p>찾은 PC가 없습니다.</p>
+              <p className="muted small">PC 프로그램이 켜져 있는지, 폰이 PC와 같은 네트워크에 있는지 확인하세요. 아래에 PC 주소를 직접 넣어도 됩니다.</p>
+            </li>
+          )}
+        </ul>
 
-      {!scanning && items.length === 0 && (
-        <div className="empty-card">
-          <p>찾은 PC가 없습니다.</p>
-          <p className="muted small">PC 프로그램이 켜져 있는지, 폰이 PC와 같은 네트워크에 있는지 확인하세요. 아래에 PC 주소를 직접 넣어도 됩니다.</p>
-        </div>
-      )}
+        <section className="manual">
+          <h2>주소로 연결</h2>
+          <form onSubmit={submit}>
+            <input
+              className="field"
+              value={manual}
+              onChange={(e) => setManual(e.target.value)}
+              placeholder="예: 192.168.137.1"
+              inputMode="url"
+              autoCapitalize="off"
+              autoCorrect="off"
+              aria-label="PC 주소"
+            />
+            <button className="btn primary" type="submit">
+              연결
+            </button>
+          </form>
+          {error && <p className="error">{error}</p>}
+        </section>
 
-      <form className="manual" onSubmit={submit}>
-        <input
-          value={manual}
-          onChange={(e) => setManual(e.target.value)}
-          placeholder="PC 주소 직접 입력 (예: 192.168.137.1)"
-          inputMode="url"
-          autoCapitalize="off"
-          autoCorrect="off"
-        />
-        <button className="btn primary" type="submit">
-          연결
-        </button>
-      </form>
-      {error && <p className="error">{error}</p>}
-
-      {!isNative && apk && (
-        <a className="btn apk" href={APK_PATH}>
-          안드로이드 앱 받기
-        </a>
-      )}
+        {!isNative && apk && (
+          <div className="apk">
+            <a className="btn" href={APK_PATH}>
+              안드로이드 앱 받기
+            </a>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

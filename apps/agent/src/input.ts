@@ -1,4 +1,4 @@
-import { KEY_NAMES, MAX_CLIPBOARD, QUALITY_PRESET_ORDER, type InputMsg, type KeyName, type MouseButton, type QualityPreset } from '@pcremote/protocol';
+import { KB_CODES, KEY_NAMES, MAX_CLIPBOARD, QUALITY_PRESET_ORDER, type KbCode, type InputMsg, type KeyName, type MouseButton, type QualityPreset } from '@pcremote/protocol';
 import { createWinInput } from './input-win';
 
 export interface Rect {
@@ -51,6 +51,8 @@ const num = (v: unknown, lim: number): number | null =>
 const isKey = (v: unknown): v is KeyName => typeof v === 'string' && KEYS.has(v);
 
 /** 네트워크에서 온 값이므로 형태를 검사하고, 맞지 않으면 버린다 */
+const KB_SET: ReadonlySet<string> = new Set(KB_CODES);
+
 export function sanitizeInput(raw: unknown): InputMsg | null {
   if (!raw || typeof raw !== 'object') return null;
   const m = raw as Record<string, unknown>;
@@ -81,6 +83,10 @@ export function sanitizeInput(raw: unknown): InputMsg | null {
       const mods = Array.isArray(m.mods) ? m.mods.filter(isKey).slice(0, 4) : undefined;
       return { t: 'key', k: m.k, mods };
     }
+    case 'kb':
+      return typeof m.code === 'string' && KB_SET.has(m.code) && typeof m.down === 'boolean'
+        ? { t: 'kb', code: m.code as KbCode, down: m.down }
+        : null;
     case 'release-all':
       return { t: 'release-all' };
     case 'clip-set':

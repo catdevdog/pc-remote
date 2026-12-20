@@ -12,7 +12,7 @@ let timer = 0;
 
 window.pair.onRequest((p: PairPayload) => {
   $('device').textContent = p.deviceName;
-  $('remote').textContent = `IP ${p.remote}`;
+  $('remote').textContent = `${p.remote}에서 접속`;
   $('code').textContent = p.code;
   clearInterval(timer);
   const tick = () => {

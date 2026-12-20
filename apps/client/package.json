@@ -1,11 +1,13 @@
 {
   "name": "@pcremote/client",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
   "description": "폰 웹 클라이언트 (React)",
   "scripts": {
+    "predev": "node ../../scripts/fonts.mjs",
     "dev": "vite",
+    "prebuild": "node ../../scripts/fonts.mjs",
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json"
   },
@@ -13,6 +15,7 @@
     "@capacitor/app": "^9.0.2",
     "@capacitor/clipboard": "^9.0.2",
     "@capacitor/core": "^9.2.0",
+    "@fontsource/ibm-plex-sans-kr": "^5.3.1",
     "@noble/hashes": "^2.5.1",
     "@pcremote/protocol": "*",
     "react": "^19.3.1",

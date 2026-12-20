@@ -26,6 +26,13 @@ interface PcRemoteNative {
   fileClose(o: { handle: string }): Promise<{ uri: string; name: string; folder: string }>;
   fileAbort(o: { handle: string }): Promise<void>;
   fileView(o: { uri: string; mime: string }): Promise<void>;
+  inputDevices(): Promise<InputDevices>;
+  addListener(event: 'inputDevices', cb: (d: InputDevices) => void): Promise<{ remove(): Promise<void> }>;
+}
+
+export interface InputDevices {
+  keyboard: boolean;
+  mouse: boolean;
 }
 
 const native = isNative ? registerPlugin<PcRemoteNative>('PcRemote') : null;
@@ -261,4 +268,35 @@ export async function viewFile(uri: string, mime: string): Promise<string | null
   } catch (e) {
     return (e as Error).message || '파일을 열 수 없습니다';
   }
+}
+
+// ── 실제 키보드·마우스 ───────────────────────────────────────────────
+/**
+ * 연결된 실제 키보드·마우스. 앱은 안드로이드 입력 장치 목록으로 바로 알고,
+ * 브라우저는 알 수 없으므로 실제 키 입력·마우스 포인터가 처음 들어올 때 판단한다(hardware.ts).
+ */
+export async function getInputDevices(): Promise<InputDevices | null> {
+  if (!native) return null;
+  try {
+    return await native.inputDevices();
+  } catch {
+    return null;
+  }
+}
+
+export function onInputDevices(cb: (d: InputDevices) => void): () => void {
+  if (!native) return () => {};
+  let handle: { remove(): Promise<void> } | null = null;
+  let stopped = false;
+  void native
+    .addListener('inputDevices', cb)
+    .then((h) => {
+      if (stopped) void h.remove();
+      else handle = h;
+    })
+    .catch(() => {});
+  return () => {
+    stopped = true;
+    void handle?.remove();
+  };
 }

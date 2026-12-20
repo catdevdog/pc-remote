@@ -6,3 +6,5 @@ apps/mobile/release/
 apps/mobile/android/local.properties
 __pycache__/
 _to_delete/
+apps/client/src/fonts.generated.css
+apps/agent/static/fonts/

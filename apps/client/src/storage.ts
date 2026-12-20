@@ -65,6 +65,10 @@ export interface Prefs {
   autoCopyClip: boolean;
   autoZoomTyping: boolean;
   seenHelp: boolean;
+  /** 실제 키보드의 오른쪽 Alt = 한/영, 오른쪽 Ctrl = 한자 */
+  koreanRightKeys: boolean;
+  /** 실제 마우스를 쓸 때 폰 포인터를 숨기고 PC 커서만 본다 */
+  hidePointer: boolean;
 }
 
 const PREFS_KEY = 'pcr.prefs';
@@ -75,6 +79,8 @@ const DEFAULT_PREFS: Prefs = {
   autoCopyClip: true,
   autoZoomTyping: true,
   seenHelp: false,
+  koreanRightKeys: true,
+  hidePointer: true,
 };
 
 export const loadPrefs = (): Prefs => ({ ...DEFAULT_PREFS, ...read<Partial<Prefs>>(PREFS_KEY, {}) });

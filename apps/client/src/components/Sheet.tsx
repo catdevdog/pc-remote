@@ -6,12 +6,12 @@ export function Sheet({ title, onClose, children }: { title: string; onClose(): 
     <div className="sheet-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="sheet" role="dialog" aria-label={title}>
         <div className="sheet-head">
-          <span>{title}</span>
+          <h2>{title}</h2>
           <button className="icon-btn" onClick={onClose} aria-label="닫기">
             ✕
           </button>
         </div>
-        <div className="sheet-body">{children}</div>
+        {children}
       </div>
     </div>
   );

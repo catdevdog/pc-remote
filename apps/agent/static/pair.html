@@ -4,32 +4,33 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
 <title>새 기기 연결 요청</title>
+<link rel="stylesheet" href="panel.css">
 <style>
-  :root { color-scheme: dark; font-family: 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif; }
-  body { margin: 0; background: #111318; color: #e8eaf0; height: 100vh; display: flex; flex-direction: column; padding: 24px 26px; box-sizing: border-box; }
-  h1 { font-size: 17px; margin: 0 0 6px; }
-  .muted { color: #9aa1b2; font-size: 13px; line-height: 1.5; }
-  .device { margin: 18px 0 6px; font-size: 16px; font-weight: 600; word-break: break-all; }
-  .code { font-family: Consolas, ui-monospace, monospace; font-size: 44px; letter-spacing: 10px; text-align: center; margin: 14px 0 6px; padding: 10px; border-radius: 12px; background: #1f232c; border: 1px solid #2a2f3a; }
+  body { height: 100vh; display: flex; flex-direction: column; padding: 22px 24px 18px; }
+  .head { display: flex; align-items: center; gap: 12px; }
+  .head h1 { font-size: 16px; font-weight: 600; }
+  .device { margin-top: 18px; font-size: 19px; font-weight: 600; line-height: 1.3; word-break: break-all; }
+  .remote { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .readout { margin: 16px 0 10px; }
+  .hint { color: var(--ink-2); font-size: 13px; }
   .spacer { flex: 1; }
-  .row { display: flex; gap: 10px; }
-  button { flex: 1; font: inherit; font-size: 15px; padding: 11px; border-radius: 10px; border: 1px solid #2a2f3a; background: #1f232c; color: #e8eaf0; cursor: pointer; }
-  button.ok { background: #3b82f6; border-color: #3b82f6; font-weight: 600; }
-  #left { text-align: center; margin-top: 10px; }
+  .row { flex-wrap: nowrap; }
+  .row .btn { flex: 1; height: 42px; font-size: 15px; }
+  #left { margin-top: 10px; text-align: center; color: var(--ink-2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
-  <h1>새 기기가 이 PC를 제어하려고 합니다</h1>
-  <div class="muted">폰 화면에 보이는 숫자와 아래 숫자가 같을 때만 허용하세요. 허용하면 이 기기는 다음부터 바로 연결됩니다.</div>
+  <div class="head"><span class="lamp wait" style="--size:14px"></span><h1>새 기기가 이 PC를 제어하려고 합니다</h1></div>
   <div class="device" id="device">-</div>
-  <div class="muted" id="remote"></div>
-  <div class="code" id="code">----</div>
+  <div class="remote" id="remote"></div>
+  <div class="readout" id="code">----</div>
+  <p class="hint">폰 화면의 숫자와 같을 때만 허용하세요. 허용한 기기는 다음부터 바로 연결됩니다.</p>
   <div class="spacer"></div>
   <div class="row">
-    <button id="deny">거부</button>
-    <button id="allow" class="ok">허용</button>
+    <button class="btn" id="deny">거부</button>
+    <button class="btn primary" id="allow">허용</button>
   </div>
-  <div class="muted" id="left"></div>
+  <div id="left"></div>
   <script src="../dist/pair.js"></script>
 </body>
 </html>

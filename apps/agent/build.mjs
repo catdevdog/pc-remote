@@ -1,6 +1,9 @@
 // 에이전트 번들: 메인(Node), 프리로드(Node, 샌드박스), 렌더러(브라우저)
 import * as esbuild from 'esbuild';
 
+// 글꼴(static/fonts)
+await import('../../scripts/fonts.mjs');
+
 const common = { bundle: true, sourcemap: true, logLevel: 'info', target: 'chrome140' };
 
 await Promise.all([

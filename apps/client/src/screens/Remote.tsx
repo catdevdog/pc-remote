@@ -13,10 +13,13 @@ import {
 import { RemoteConnection, type ConnState, type ReceiverStats } from '../connection';
 import { FileTransfers, type Transfer } from '../files';
 import { GestureController } from '../gestures';
+import { HardwareKeyboard } from '../hardware';
 import { KeyboardBridge } from '../keyboard';
 import {
   deviceName,
+  getInputDevices,
   isNative,
+  onInputDevices,
   keepAwake,
   onBackButton,
   readClipboard,
@@ -89,11 +92,22 @@ const XFER_STATE: Record<Transfer['state'], string> = {
   canceled: '취소됨',
 };
 
+const LAMP: Record<ConnState, string> = {
+  connecting: 'wait blink',
+  authenticating: 'wait blink',
+  pairing: 'wait blink',
+  pin: 'wait',
+  signaling: 'wait blink',
+  connected: 'ready',
+  disconnected: 'wait blink',
+  error: '',
+};
+
 const STATE_LABEL: Record<ConnState, string> = {
   connecting: 'PC에 접속 중…',
   authenticating: '기기 확인 중…',
   pairing: 'PC에서 허용을 눌러 주세요',
-  pin: '외부 접속 PIN을 입력하세요',
+  pin: '밖에서 접속하려면 PIN을 입력하세요',
   signaling: '화면 연결 중…',
   connected: '연결됨',
   disconnected: '연결이 끊겼습니다. 다시 연결하는 중…',
@@ -143,6 +157,9 @@ export function Remote({ target, standalone, onExit }: Props) {
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [saveDir, setSaveDir] = useState('');
   const [pin, setPin] = useState('');
+  /** 실제 키보드·마우스가 연결돼 있음(앱: 장치 목록, 브라우저: 실제 입력을 봄) */
+  const [hwKeyboard, setHwKeyboard] = useState(false);
+  const [hwMouse, setHwMouse] = useState(false);
 
   const appRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -158,6 +175,10 @@ export function Remote({ target, standalone, onExit }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const displayRef = useRef('');
   const filesRef = useRef<FileTransfers | null>(null);
+  const hwKbRef = useRef<HardwareKeyboard | null>(null);
+  const gestureRef = useRef<GestureController | null>(null);
+  const lastMouseRef = useRef(0);
+  const hwRef = useRef({ keyboard: false, mouse: false });
   prefsRef.current = prefs;
 
   const typing = kbFocused || kbShown;
@@ -175,6 +196,41 @@ export function Remote({ target, standalone, onExit }: Props) {
     clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 2600);
   }, []);
+
+  /** 앱이 마지막으로 알려 준 장치 목록 */
+  const nativeHwRef = useRef({ keyboard: false, mouse: false });
+  /**
+   * 실제 키보드·마우스 상태 갱신. fromNative=true면 앱이 알려 준 장치 목록(연결 해제도 안다),
+   * 아니면 실제 입력을 처음 본 것(연결만 안다).
+   */
+  const markHw = useCallback(
+    (d: Partial<{ keyboard: boolean; mouse: boolean }>, fromNative = false) => {
+      const prev = hwRef.current;
+      let next = { keyboard: d.keyboard ?? prev.keyboard, mouse: d.mouse ?? prev.mouse };
+      if (fromNative) {
+        // 목록에 한 번도 안 잡힌 장치라도 실제 입력을 봤다면 유지한다(일부 기기는 목록에 안 나온다)
+        const was = nativeHwRef.current;
+        next = {
+          keyboard: !!d.keyboard || (prev.keyboard && !was.keyboard),
+          mouse: !!d.mouse || (prev.mouse && !was.mouse),
+        };
+        nativeHwRef.current = { keyboard: !!d.keyboard, mouse: !!d.mouse };
+      }
+      if (next.keyboard === prev.keyboard && next.mouse === prev.mouse) return;
+      hwRef.current = next;
+      setHwKeyboard(next.keyboard);
+      setHwMouse(next.mouse);
+      if (next.keyboard && !prev.keyboard) {
+        // 화상 키패드가 떠 있으면 내린다. 이제 키는 실제 키보드에서 바로 간다
+        kbRef.current?.hide();
+        showToast(next.mouse && !prev.mouse ? '키보드와 마우스를 PC 입력으로 씁니다' : '키보드를 PC 입력으로 씁니다');
+      } else if (next.mouse && !prev.mouse) {
+        showToast('마우스를 PC 입력으로 씁니다');
+      }
+      if (!next.keyboard && prev.keyboard) hwKbRef.current?.reset();
+    },
+    [showToast],
+  );
 
   if (!filesRef.current) filesRef.current = new FileTransfers(setTransfers, (m) => showToast(m));
   const files = filesRef.current;
@@ -207,7 +263,9 @@ export function Remote({ target, standalone, onExit }: Props) {
   onAgentMsg.current = (m: AgentMsg) => {
     if (m.t === 'cursor') {
       cursorRef.current = { x: m.x, y: m.y };
-      if (viewRef.current.s > 1.001 && prefsRef.current.mode === 'trackpad' && m.visible) {
+      // 실제 마우스로 움직이는 중엔 따라가지 않는다(화면이 움직이면 포인터 아래 위치가 계속 바뀐다)
+      const mouseBusy = performance.now() - lastMouseRef.current < 1500;
+      if (viewRef.current.s > 1.001 && prefsRef.current.mode === 'trackpad' && m.visible && !mouseBusy) {
         const { w, h } = size();
         const { vw, vh } = videoSize();
         applyView(follow(viewRef.current, m.x, m.y, w, h, vw, vh));
@@ -216,10 +274,10 @@ export function Remote({ target, standalone, onExit }: Props) {
       setPcClip(m.text);
       if (prefsRef.current.autoCopyClip) {
         void writeClipboard(m.text).then((ok) =>
-          showToast(ok ? 'PC에서 복사한 내용을 폰에도 복사했어요' : 'PC 복사 내용을 받았어요 · 클립보드 메뉴에서 복사'),
+          showToast(ok ? 'PC에서 복사한 내용을 폰에도 복사했어요' : 'PC에서 복사한 내용을 받았어요. 클립보드에서 폰에 복사하세요'),
         );
       } else {
-        showToast('PC 복사 내용을 받았어요');
+        showToast('PC에서 복사한 내용을 받았어요');
       }
     } else if (m.t === 'quality') {
       setPreset(m.preset);
@@ -327,7 +385,7 @@ export function Remote({ target, standalone, onExit }: Props) {
   useEffect(() => {
     if (state !== 'connected') return;
     void keepAwake(true);
-    if (route === 'tailscale') showToast('외부(Tailscale)로 연결됨 · 데이터 절약 화질로 시작합니다');
+    if (route === 'tailscale') showToast('밖에서(Tailscale) 연결했습니다. 절약 화질로 시작합니다');
     if (!prefsRef.current.seenHelp) {
       setSheet('help');
       setPrefs({ seenHelp: true });
@@ -373,9 +431,39 @@ export function Remote({ target, standalone, onExit }: Props) {
         applyView(panBy(viewRef.current, dx, dy, w, h));
       },
       onThreeFingerTap: () => setBarOpen((o) => !o),
+      onMouseSeen: () => {
+        lastMouseRef.current = performance.now();
+        if (!hwRef.current.mouse) markHw({ mouse: true });
+      },
     });
-    return () => g.destroy();
-  }, [applyView]);
+    gestureRef.current = g;
+    return () => {
+      g.destroy();
+      gestureRef.current = null;
+    };
+  }, [applyView, markHw]);
+
+  // ── 실제 키보드·마우스 ────────────────────────────────────────────
+  useEffect(() => {
+    const hk = new HardwareKeyboard({
+      send: (m) => connRef.current?.send(m) ?? false,
+      enabled: () => !!connRef.current?.canSend,
+      koreanRightKeys: () => prefsRef.current.koreanRightKeys,
+      softInput: () => taRef.current,
+      onSeen: () => {
+        if (!hwRef.current.keyboard) markHw({ keyboard: true });
+      },
+    });
+    hwKbRef.current = hk;
+    // 앱은 연결된 장치 목록으로 바로 안다
+    void getInputDevices().then((d) => d && markHw(d, true));
+    const off = onInputDevices((d) => markHw(d, true));
+    return () => {
+      off();
+      hk.destroy();
+      hwKbRef.current = null;
+    };
+  }, [markHw]);
 
   // ── 키보드 ──────────────────────────────────────────────────────
   useEffect(() => {
@@ -518,31 +606,55 @@ export function Remote({ target, standalone, onExit }: Props) {
   useEffect(
     () =>
       onBackButton(() => {
+        // 안드로이드는 실제 키보드의 Esc, 마우스 오른쪽 버튼을 뒤로가기로도 보낸다
+        const now = performance.now();
+        const esc = hwKbRef.current?.lastEscape ?? 0;
+        const rclick = gestureRef.current?.lastSecondaryDown ?? 0;
+        if (state === 'connected' && (now - esc < 600 || now - rclick < 600)) return;
         if (sheet) setSheet(null);
         else if (typing) kbRef.current?.hide();
         else exit();
       }),
-    [sheet, typing, exit],
+    [sheet, typing, exit, state],
   );
 
   // 버튼을 눌러도 키보드 포커스가 빠지지 않게
   const keep = (e: ReactPointerEvent) => e.preventDefault();
   const busy = state === 'connecting' || state === 'authenticating' || state === 'signaling';
 
+  const lampClass = state === 'connected' ? 'live' : LAMP[state];
+  const statsRows: [string, string][] = stats
+    ? [
+        ['화면', `${stats.width}x${stats.height}`],
+        ['fps', `${stats.fps ?? '-'}`],
+        ['속도', `${stats.bitrateKbps ? (stats.bitrateKbps / 1000).toFixed(1) : '-'} Mbps`],
+        ['지연', `${stats.rttMs ?? '-'} ms`],
+        ['지터', `${stats.jitterMs ?? '-'} ms`],
+        ['버린 프레임', `${stats.framesDropped ?? '-'}`],
+        ['코덱', `${stats.codec ?? '-'}`],
+        [
+          '디코더',
+          `${stats.decoder ?? '모름'}${stats.powerEfficientDecoder !== undefined ? (stats.powerEfficientDecoder ? ' (하드웨어)' : ' (소프트웨어)') : ''}`,
+        ],
+      ]
+    : [];
+
   return (
-    <div ref={appRef} className="app">
+    <div ref={appRef} className={`app graphite${hwMouse && prefs.hidePointer ? ' hide-pointer' : ''}`}>
       <video ref={videoRef} className="screen" autoPlay playsInline muted />
       <div ref={layerRef} className="touch-layer" />
 
       {state !== 'connected' && (
         <div className="overlay">
-          <div className="overlay-card">
-            {info && <div className="overlay-pc">{info.name}</div>}
-            {busy && <div className="spinner" />}
+          <div className="overlay-card" role="status">
+            <div className="overlay-head">
+              <span className={`lamp ${lampClass}`} />
+              <span className="overlay-pc">{info?.name ?? activeHost}</span>
+            </div>
             <p className="state">{STATE_LABEL[state]}</p>
             {state === 'pairing' && pairCode && (
               <>
-                <div className="pair-code">{pairCode}</div>
+                <div className="readout">{pairCode}</div>
                 <p className="detail">PC 화면에 같은 숫자가 보이면 허용을 누르세요. 처음 한 번만 필요합니다.</p>
               </>
             )}
@@ -555,6 +667,7 @@ export function Remote({ target, standalone, onExit }: Props) {
                 }}
               >
                 <input
+                  className="field"
                   type="password"
                   inputMode="numeric"
                   autoComplete="off"
@@ -562,7 +675,8 @@ export function Remote({ target, standalone, onExit }: Props) {
                   value={pin}
                   onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
                   placeholder="숫자 4~8자리"
-                  autoFocus
+                  aria-label="PIN"
+                  autoFocus={!hwKeyboard}
                 />
                 <button className="btn primary" type="submit">
                   확인
@@ -570,7 +684,11 @@ export function Remote({ target, standalone, onExit }: Props) {
               </form>
             )}
             {detail && state !== 'pairing' && <p className="detail">{detail}</p>}
+            {fatal && state === 'error' && <p className="detail">자동으로 다시 연결하지 않습니다.</p>}
             <div className="overlay-actions">
+              <button className="btn" onClick={exit}>
+                {standalone && !isNative ? 'PC 목록' : '나가기'}
+              </button>
               {(state === 'error' || state === 'disconnected') && (
                 <button
                   className="btn primary"
@@ -583,32 +701,28 @@ export function Remote({ target, standalone, onExit }: Props) {
                   다시 연결
                 </button>
               )}
-              <button className="btn" onClick={exit}>
-                {standalone && !isNative ? 'PC 목록' : '나가기'}
-              </button>
             </div>
-            {fatal && state === 'error' && <p className="detail small">자동으로 다시 연결하지 않습니다.</p>}
           </div>
         </div>
       )}
 
       {prefs.showStats && stats && !typing && state === 'connected' && (
-        <div className="stats">
-          <div>
-            {stats.width}x{stats.height} · {stats.fps ?? '-'}fps · {stats.bitrateKbps ? (stats.bitrateKbps / 1000).toFixed(1) : '-'}Mbps
-          </div>
-          <div>
-            RTT {stats.rttMs ?? '-'}ms · 지터 {stats.jitterMs ?? '-'}ms · 드롭 {stats.framesDropped ?? '-'}
-          </div>
-          <div>
-            {stats.codec ?? '-'} · {stats.decoder ?? '디코더 미확인'}
-            {stats.powerEfficientDecoder !== undefined && (stats.powerEfficientDecoder ? ' (HW)' : ' (SW)')}
-          </div>
-        </div>
+        <dl className="stats">
+          {statsRows.map(([k, v]) => (
+            <div key={k} style={{ display: 'contents' }}>
+              <dt>{k}</dt>
+              <dd>{v}</dd>
+            </div>
+          ))}
+        </dl>
       )}
 
       {composing && <div className="composing">{composing}</div>}
-      {toast && <div className="toast">{toast}</div>}
+      {toast && (
+        <div className="toast" role="status">
+          {toast}
+        </div>
+      )}
 
       <textarea
         ref={taRef}
@@ -621,51 +735,68 @@ export function Remote({ target, standalone, onExit }: Props) {
       />
 
       {state === 'connected' && !typing && (
-        <button className="bar-toggle" onPointerDown={keep} onClick={() => setBarOpen((o) => !o)} aria-label="툴바">
+        <button className="bar-toggle" onPointerDown={keep} onClick={() => setBarOpen((o) => !o)} aria-label={barOpen ? '툴바 숨기기' : '툴바 보이기'}>
           {barOpen ? '▾' : '▴'}
         </button>
       )}
 
       {state === 'connected' && (barOpen || typing) && (
         <div className={`bar${typing ? ' typing' : ''}`} onPointerDown={keep}>
-          {!typing && (
-            <div className="row">
-              <button className="accent" onClick={() => setPrefs({ mode: prefs.mode === 'trackpad' ? 'touch' : 'trackpad' })}>
-                {prefs.mode === 'trackpad' ? '트랙패드' : '터치'}
-              </button>
-              <button onClick={toggleKeyboard}>키보드</button>
-              <button className={keysOpen ? 'on' : ''} onClick={() => setKeysOpen((o) => !o)}>
-                단축키
-              </button>
-              <button onClick={() => setSheet('clip')}>클립보드</button>
-              <button className={activeXfers ? 'on' : ''} onClick={() => setSheet('files')}>
-                {activeXfers ? `파일 ${activeXfers}` : '파일'}
-              </button>
-              {displays.length > 1 && (
-                <button onClick={() => setSheet('displays')}>모니터 {displayIndex >= 0 ? displayIndex + 1 : ''}</button>
-              )}
-              <button className={zoom > 1 ? 'on' : ''} onClick={toggleZoom}>
-                {zoom > 1 ? `${zoom.toFixed(1)}x` : '확대'}
-              </button>
-              <button onClick={cyclePreset}>화질 {PRESET_LABEL[preset]}</button>
-              <button onClick={() => setSheet('settings')}>설정</button>
-              <button className="danger" onClick={exit}>
-                끊기
-              </button>
-            </div>
-          )}
           {(keysOpen || typing) && (
-            <div className="row keys">
+            <div className="caps keys">
               {typing && (
-                <button className="accent" onClick={toggleKeyboard}>
+                <button className="cap light" onClick={toggleKeyboard}>
                   키보드 닫기
                 </button>
               )}
               {KEYS.map((k) => (
-                <button key={k.label} onClick={() => send(k.msg)}>
+                <button key={k.label} className="cap" onClick={() => send(k.msg)}>
                   {k.label}
                 </button>
               ))}
+            </div>
+          )}
+          {!typing && (
+            <div className="caps">
+              <button className="cap light" onClick={() => setPrefs({ mode: prefs.mode === 'trackpad' ? 'touch' : 'trackpad' })}>
+                {prefs.mode === 'trackpad' ? '트랙패드' : '터치'}
+              </button>
+              <button
+                className={`cap led${hwKeyboard ? ' on' : ''}`}
+                onClick={toggleKeyboard}
+                aria-label={hwKeyboard ? '화상 키패드 열기(실제 키보드 연결됨)' : '키보드 열기'}
+              >
+                키보드
+              </button>
+              <button className={`cap led${keysOpen ? ' on' : ''}`} onClick={() => setKeysOpen((o) => !o)}>
+                단축키
+              </button>
+              <span className="gap" />
+              <button className="cap" onClick={() => setSheet('clip')}>
+                클립보드
+              </button>
+              <button className={`cap led${activeXfers ? ' busy' : ''}`} onClick={() => setSheet('files')}>
+                {activeXfers ? `파일 ${activeXfers}` : '파일'}
+              </button>
+              <span className="gap" />
+              {displays.length > 1 && (
+                <button className="cap" onClick={() => setSheet('displays')}>
+                  모니터 {displayIndex >= 0 ? displayIndex + 1 : ''}
+                </button>
+              )}
+              <button className={`cap led${zoom > 1 ? ' on' : ''}`} onClick={toggleZoom}>
+                {zoom > 1 ? `${zoom.toFixed(1)}배` : '확대'}
+              </button>
+              <button className="cap" onClick={cyclePreset} aria-label={`화질 ${PRESET_LABEL[preset]}, 눌러서 바꾸기`}>
+                화질 {PRESET_LABEL[preset]}
+              </button>
+              <span className="gap" />
+              <button className="cap" onClick={() => setSheet('settings')}>
+                설정
+              </button>
+              <button className="cap stop" onClick={exit}>
+                끊기
+              </button>
             </div>
           )}
         </div>
@@ -673,9 +804,9 @@ export function Remote({ target, standalone, onExit }: Props) {
 
       {sheet === 'clip' && (
         <Sheet title="클립보드" onClose={() => setSheet(null)}>
-          <div className="sheet-section">
-            <div className="sheet-label">폰 → PC</div>
-            <div className="sheet-actions">
+          <div className="section">
+            <h3>폰에서 PC로</h3>
+            <div className="actions">
               <button className="btn" onClick={() => void sendClipboard(false)}>
                 PC로 보내기
               </button>
@@ -684,8 +815,8 @@ export function Remote({ target, standalone, onExit }: Props) {
               </button>
             </div>
           </div>
-          <div className="sheet-section">
-            <div className="sheet-label">PC에서 마지막으로 복사한 내용</div>
+          <div className="section">
+            <h3>PC에서 마지막으로 복사한 내용</h3>
             {pcClip ? (
               <>
                 <div className="clip-preview">{pcClip.length > 300 ? `${pcClip.slice(0, 300)}…` : pcClip}</div>
@@ -697,7 +828,7 @@ export function Remote({ target, standalone, onExit }: Props) {
                 </button>
               </>
             ) : (
-              <div className="muted">아직 없습니다. PC에서 텍스트를 복사하면 여기에 나타납니다.</div>
+              <p className="muted small">아직 없습니다. PC에서 텍스트를 복사하면 여기에 나타납니다.</p>
             )}
           </div>
         </Sheet>
@@ -707,18 +838,18 @@ export function Remote({ target, standalone, onExit }: Props) {
 
       {sheet === 'files' && (
         <Sheet title="파일 전송" onClose={() => setSheet(null)}>
-          <div className="sheet-section">
-            <div className="sheet-label">폰 → PC</div>
-            <div className="sheet-actions">
+          <div className="section">
+            <h3>폰에서 PC로</h3>
+            <div className="actions">
               <button className="btn primary" onClick={pickFiles}>
                 파일 보내기
               </button>
             </div>
-            <div className="muted small">PC의 {saveDir || '받은 파일 폴더'}에 저장됩니다.</div>
+            <p className="help">PC의 {saveDir || '받은 파일 폴더'}에 저장됩니다.</p>
           </div>
-          <div className="sheet-section">
-            <div className="sheet-label">PC → 폰</div>
-            <div className="sheet-actions">
+          <div className="section">
+            <h3>PC에서 폰으로</h3>
+            <div className="actions">
               <button className="btn" onClick={pullFiles}>
                 PC에서 복사한 파일 받기
               </button>
@@ -726,19 +857,19 @@ export function Remote({ target, standalone, onExit }: Props) {
                 PC에서 복사(Ctrl+C)
               </button>
             </div>
-            <div className="muted small">
+            <p className="help">
               PC 탐색기에서 파일을 고르고 복사한 뒤 받기를 누르세요. PC 앱 창에 파일을 끌어다 놓아도 폰으로 옵니다.
               {isNative ? ' 받은 파일은 다운로드/PC Remote 폴더에 저장됩니다.' : ''}
-            </div>
+            </p>
           </div>
           {transfers.length > 0 && (
-            <div className="sheet-section">
-              <div className="sheet-label">
+            <div className="section">
+              <h3>
                 전송 목록
                 <button className="link" onClick={() => files.clearFinished()}>
                   끝난 항목 지우기
                 </button>
-              </div>
+              </h3>
               <ul className="xfers">
                 {transfers.map((t) => {
                   const live = t.state === 'active' || t.state === 'queued' || t.state === 'saving';
@@ -746,7 +877,6 @@ export function Remote({ target, standalone, onExit }: Props) {
                   return (
                     <li key={t.id} className={`xfer ${t.state}`}>
                       <div className="xfer-top">
-                        <span className="xfer-dir">{t.dir === 'up' ? '↑' : '↓'}</span>
                         <span className="xfer-name">{t.name}</span>
                         {live && (
                           <button className="link" onClick={() => files.cancel(t.id)}>
@@ -763,10 +893,16 @@ export function Remote({ target, standalone, onExit }: Props) {
                         <i style={{ width: `${pct}%` }} />
                       </div>
                       <div className="xfer-meta">
-                        {live ? `${bytes(t.done)} / ` : ''}
-                        {bytes(t.size)} · {XFER_STATE[t.state]}
-                        {t.message ? ` · ${t.message}` : ''}
-                        {t.state === 'done' && t.folder ? ` · ${t.folder}` : ''}
+                        <span>{t.dir === 'up' ? 'PC로 보냄' : 'PC에서 받음'}</span>
+                        <span>
+                          {live ? `${bytes(t.done)} / ` : ''}
+                          {bytes(t.size)}
+                        </span>
+                        <span>
+                          {XFER_STATE[t.state]}
+                          {t.message ? `, ${t.message}` : ''}
+                        </span>
+                        {t.state === 'done' && t.folder && <span>{t.folder}</span>}
                       </div>
                     </li>
                   );
@@ -779,7 +915,7 @@ export function Remote({ target, standalone, onExit }: Props) {
 
       {sheet === 'displays' && (
         <Sheet title="모니터" onClose={() => setSheet(null)}>
-          <ul className="display-list">
+          <ul className="displays">
             {displays.map((d, i) => (
               <li key={d.id}>
                 <button
@@ -791,13 +927,13 @@ export function Remote({ target, standalone, onExit }: Props) {
                 >
                   <span className="display-no">{i + 1}</span>
                   <span className="display-text">
-                    <span>{d.label}</span>
-                    <span className="muted small">
+                    <b>{d.label}</b>
+                    <span>
                       {d.width}x{d.height}
-                      {d.primary ? ' · 주 모니터' : ''}
+                      {d.primary ? ', 주 모니터' : ''}
                     </span>
                   </span>
-                  {d.id === currentDisplay && <span className="tag">보는 중</span>}
+                  {d.id === currentDisplay && <span className="lamp ready" aria-label="보는 중" />}
                 </button>
               </li>
             ))}
@@ -809,7 +945,9 @@ export function Remote({ target, standalone, onExit }: Props) {
         <Sheet title="설정" onClose={() => setSheet(null)}>
           <div className="setting">
             <span>
-              <span className="setting-label">커서 감도 {prefs.sensitivity.toFixed(2)}</span>
+              <span className="setting-label">
+                커서 감도 <span className="setting-value">{prefs.sensitivity.toFixed(2)}</span>
+              </span>
               <span className="setting-help">트랙패드 모드에서 커서가 움직이는 속도</span>
             </span>
           </div>
@@ -821,24 +959,50 @@ export function Remote({ target, standalone, onExit }: Props) {
             value={prefs.sensitivity}
             onChange={(e) => setPrefs({ sensitivity: Number(e.target.value) })}
             className="slider"
+            aria-label="커서 감도"
           />
-          <Toggle label="PC 복사 → 폰 자동 복사" help="PC에서 복사한 텍스트를 폰 클립보드에도 넣습니다" checked={prefs.autoCopyClip} onChange={(v) => setPrefs({ autoCopyClip: v })} />
-          <Toggle label="키보드를 열면 자동 확대" help="가로 화면에서 커서 주변을 2배로 확대합니다" checked={prefs.autoZoomTyping} onChange={(v) => setPrefs({ autoZoomTyping: v })} />
-          <Toggle label="연결 통계 표시" help="해상도, fps, 지연(RTT)" checked={prefs.showStats} onChange={(v) => setPrefs({ showStats: v })} />
-          <div className="sheet-actions">
-            <button className="btn" onClick={() => setSheet('help')}>
-              조작 방법
-            </button>
-            {!isNative && info?.apk && (
-              <a className="btn" href={APK_PATH}>
-                안드로이드 앱 받기
-              </a>
-            )}
+          <Toggle label="PC에서 복사하면 폰에도 복사" help="PC에서 복사한 텍스트를 폰 클립보드에도 넣습니다" checked={prefs.autoCopyClip} onChange={(v) => setPrefs({ autoCopyClip: v })} />
+          <Toggle label="화상 키패드를 열면 확대" help="가로 화면에서 커서 주변을 2배로 확대합니다" checked={prefs.autoZoomTyping} onChange={(v) => setPrefs({ autoZoomTyping: v })} />
+          <Toggle
+            label="실제 키보드의 오른쪽 Alt는 한/영"
+            help="오른쪽 Ctrl은 한자 키가 됩니다. 영문 키보드라면 끄세요"
+            checked={prefs.koreanRightKeys}
+            onChange={(v) => setPrefs({ koreanRightKeys: v })}
+          />
+          <Toggle
+            label="실제 마우스를 쓸 때 폰 포인터 숨기기"
+            help="화면에는 PC 커서만 보입니다"
+            checked={prefs.hidePointer}
+            onChange={(v) => setPrefs({ hidePointer: v })}
+          />
+          <Toggle label="연결 상태 표시" help="해상도, fps, 지연" checked={prefs.showStats} onChange={(v) => setPrefs({ showStats: v })} />
+          <div className="section">
+            <div className="actions">
+              <button className="btn" onClick={() => setSheet('help')}>
+                조작 방법
+              </button>
+              {!isNative && info?.apk && (
+                <a className="btn" href={APK_PATH}>
+                  안드로이드 앱 받기
+                </a>
+              )}
+            </div>
           </div>
-          <p className="muted small">
-            {info ? `${info.name} · PC Remote ${info.version}` : ''}
-            {route ? ` · ${route === 'tailscale' ? '외부(Tailscale)' : '같은 네트워크'} ${activeHost}` : ''}
-          </p>
+          <div className="sheet-foot">
+            {info && (
+              <p>
+                {info.name}, PC Remote {info.version}
+              </p>
+            )}
+            {route && (
+              <p>
+                {route === 'tailscale' ? '밖에서(Tailscale)' : '같은 네트워크'} {activeHost}
+              </p>
+            )}
+            <p>
+              실제 키보드 {hwKeyboard ? '연결됨' : '없음'}, 실제 마우스 {hwMouse ? '연결됨' : '없음'}
+            </p>
+          </div>
         </Sheet>
       )}
 
@@ -855,14 +1019,24 @@ export function Remote({ target, standalone, onExit }: Props) {
             <tbody>
               <tr><th>한 손가락 이동</th><td>커서 이동</td><td>그 위치에서 끌기</td></tr>
               <tr><th>탭</th><td>클릭</td><td>그 위치 클릭</td></tr>
-              <tr><th>길게 누름</th><td>누른 채 이동하면 끌기</td><td>그 위치 우클릭</td></tr>
+              <tr><th>길게 누름</th><td>누른 채 움직이면 끌기</td><td>그 위치 우클릭</td></tr>
               <tr><th>두 손가락 탭</th><td>우클릭</td><td>우클릭</td></tr>
               <tr><th>두 손가락 이동</th><td>스크롤</td><td>스크롤(확대 중엔 화면 이동)</td></tr>
               <tr><th>핀치</th><td>확대(커서를 따라감)</td><td>확대</td></tr>
-              <tr><th>세 손가락 탭</th><td colSpan={2}>툴바 숨기기/보이기</td></tr>
+              <tr><th>세 손가락 탭</th><td colSpan={2}>툴바 숨기기, 보이기</td></tr>
             </tbody>
           </table>
-          <p className="muted small">글자를 입력할 때는 키보드 버튼을 누르세요. 한글은 글자가 완성될 때 PC에 들어갑니다.</p>
+          <div className="section" style={{ marginTop: 14 }}>
+            <h3>실제 키보드·마우스</h3>
+            <p className="small">
+              블루투스나 USB 키보드를 연결하면 화상 키패드 없이 모든 키가 PC로 갑니다. 한글은 PC에서 한/영(오른쪽 Alt)으로 바꿔 입력합니다.
+            </p>
+            <p className="small" style={{ marginTop: 6 }}>
+              마우스를 연결하면 포인터 위치가 곧 PC 커서 위치입니다. 오른쪽 버튼, 가운데 버튼, 휠도 그대로 씁니다.
+            </p>
+            <p className="help">Win 키나 Alt+Tab 같은 일부 조합은 안드로이드가 먼저 가져갈 수 있습니다. 그럴 땐 단축키 줄의 버튼을 쓰세요.</p>
+          </div>
+          <p className="help">화상 키패드로 글자를 입력할 때는 키보드 버튼을 누르세요. 한글은 글자가 완성될 때 PC에 들어갑니다.</p>
         </Sheet>
       )}
     </div>

@@ -6,14 +6,19 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.database.Cursor;
+import android.hardware.input.InputManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.Base64;
+import android.view.InputDevice;
 import android.view.Window;
 import android.view.WindowManager;
 import androidx.core.content.FileProvider;
@@ -323,5 +328,64 @@ public class PcRemotePlugin extends Plugin {
         } catch (Exception e) {
             call.reject("파일을 열 수 없습니다: " + e.getMessage());
         }
+    }
+
+    // ── 실제 키보드·마우스 감지 ──────────────────────────────────────
+    // 태블릿에 블루투스/USB 키보드·마우스를 연결하면 웹 쪽이 키패드를 띄우지 않고 키를 직접 보낸다.
+
+    private InputManager.InputDeviceListener deviceListener;
+
+    @Override
+    public void load() {
+        InputManager im = (InputManager) getContext().getSystemService(Context.INPUT_SERVICE);
+        if (im == null) return;
+        deviceListener = new InputManager.InputDeviceListener() {
+            @Override
+            public void onInputDeviceAdded(int deviceId) {
+                notifyListeners("inputDevices", scanInputDevices());
+            }
+
+            @Override
+            public void onInputDeviceRemoved(int deviceId) {
+                notifyListeners("inputDevices", scanInputDevices());
+            }
+
+            @Override
+            public void onInputDeviceChanged(int deviceId) {
+                notifyListeners("inputDevices", scanInputDevices());
+            }
+        };
+        im.registerInputDeviceListener(deviceListener, new Handler(Looper.getMainLooper()));
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        InputManager im = (InputManager) getContext().getSystemService(Context.INPUT_SERVICE);
+        if (im != null && deviceListener != null) im.unregisterInputDeviceListener(deviceListener);
+    }
+
+    private JSObject scanInputDevices() {
+        boolean keyboard = false;
+        boolean mouse = false;
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice d = InputDevice.getDevice(id);
+            if (d == null || d.isVirtual()) continue;
+            int src = d.getSources();
+            // 전원·볼륨 버튼도 키보드로 잡히므로 글자 키가 있는 키보드만 센다
+            if ((src & InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD
+                && d.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC) keyboard = true;
+            if ((src & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) mouse = true;
+        }
+        Configuration c = getContext().getResources().getConfiguration();
+        if (c.keyboard == Configuration.KEYBOARD_QWERTY && c.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO) keyboard = true;
+        JSObject ret = new JSObject();
+        ret.put("keyboard", keyboard);
+        ret.put("mouse", mouse);
+        return ret;
+    }
+
+    @PluginMethod
+    public void inputDevices(PluginCall call) {
+        call.resolve(scanInputDevices());
     }
 }

@@ -12,6 +12,7 @@
 - **폰 앱(Android)**: APK 설치. 앱 없이 폰 브라우저로도 접속 가능
 - **빠른 화면**: WebRTC(H.264 기본) 직결, 60fps, 화질 프리셋(속도·균형·화질)
 - **조작**: 트랙패드·터치 두 가지 모드, 핀치 줌과 커서 따라가기, 한글 입력, 단축키 30개
+- **실제 키보드·마우스**: 태블릿에 연결한 블루투스·USB 키보드와 마우스를 그대로 PC 입력으로 사용(화상 키패드 없음)
 - **클립보드 동기화**: PC에서 복사하면 폰에도 복사, 폰 텍스트를 PC로 보내 바로 붙여넣기
 - **파일 전송**: 폰 → PC 보내기, PC에서 복사한 파일이나 PC 창에 끌어다 놓은 파일을 폰으로 받기
 - **멀티 모니터**: 폰에서 볼 모니터 선택·전환
@@ -95,6 +96,15 @@ WebRTC 영상은 임의의 UDP 포트로 들어오므로 포트 규칙이 아니
 - `확대`: 커서 주변 2배 ↔ 원래 크기. 트랙패드 모드에서는 커서를 따라 화면이 움직인다
 - `화질`: 절약(2.5Mbps·1280·30fps) / 속도(6Mbps·1280) / 균형(15Mbps·1920) / 화질(25Mbps·2560, 글자 선명)
 
+### 실제 키보드·마우스
+
+태블릿이나 폰에 블루투스·USB 키보드와 마우스를 연결하면 앱이 감지해 바로 PC 입력으로 쓴다. 툴바 `키보드` 키의 표시등이 켜진다.
+
+- 키보드: 입력칸에 포커스를 두지 않고 키를 직접 받으므로 화상 키패드가 뜨지 않는다. 물리 키 위치(스캔 코드)로 보내서 수정키 조합, 기능키, 숫자패드가 그대로 동작한다. 한글은 PC에서 한/영으로 바꿔 입력한다(오른쪽 Alt = 한/영, 오른쪽 Ctrl = 한자. 영문 키보드라면 설정에서 끈다)
+- 마우스: 포인터 위치가 PC 커서 위치다. 왼쪽·오른쪽·가운데 버튼과 휠을 그대로 보낸다. 기본으로 폰 포인터를 숨기고 PC 커서만 보여 준다
+- Win 키, Alt+Tab 같은 일부 조합은 안드로이드가 먼저 가져갈 수 있다. 그럴 땐 `단축키` 줄을 쓴다
+- 브라우저 접속에서는 장치 목록을 알 수 없어 첫 키 입력·마우스 움직임으로 감지한다
+
 ## PC 앱
 
 - 창을 닫으면 트레이로 숨는다. 완전 종료는 트레이 메뉴 `종료`
@@ -161,13 +171,14 @@ node apps\agent\scripts\package-win.mjs
 packages/protocol    공용 메시지 타입·상수·인증 페이로드
 apps/client          폰 UI(React + Vite). APK와 브라우저 접속에 같이 쓴다
   src/connection.ts    시그널링·인증·WebRTC 수신·DataChannel
-  src/gestures.ts      터치 제스처(트랙패드·터치·핀치)
-  src/keyboard.ts      가상 키보드(한글 조합)
+  src/gestures.ts      터치 제스처(트랙패드·터치·핀치), 실제 마우스
+  src/keyboard.ts      화상 키패드(한글 조합)
+  src/hardware.ts      실제 키보드(물리 키 코드)
   src/view.ts          확대·이동·커서 따라가기
   src/files.ts         파일 전송(보내기·받기)
   src/platform.ts      앱/브라우저 차이(PC 탐색, 화면 켜짐 유지, 클립보드)
   src/screens/         Home(PC 목록), Remote(원격 화면)
-apps/mobile          Capacitor Android 프로젝트(UDP 탐색·화면 켜짐 유지 네이티브 플러그인)
+apps/mobile          Capacitor Android 프로젝트(UDP 탐색·화면 켜짐 유지·입력 장치 감지 네이티브 플러그인)
 apps/agent           PC 앱(Electron)
   src/main.ts          트레이·창·세션·설정·로그
   src/server.ts        HTTP(클라이언트·APK·/api/info) + WebSocket 시그널링·페어링·인증
@@ -178,8 +189,10 @@ apps/agent           PC 앱(Electron)
   src/tailscale.ts     Tailscale 설치·연결 상태
   src/capture.ts       숨김 창: 화면 캡처 → WebRTC 송신, 화질 프리셋, 모니터 전환
   src/capture-files.ts 숨김 창: 파일 채널
-  src/input-win.ts     SendInput 입력 주입(koffi)
+  src/input-win.ts     SendInput 입력 주입(koffi, 실제 키보드는 스캔 코드)
+  static/              PC 앱 창(panel.css가 공통 스타일)
   scripts/             설치 파일 빌드
+scripts/fonts.mjs    IBM Plex Sans KR 글꼴을 폰 화면·PC 앱에 넣는다(빌드 때 자동 실행)
 ```
 
 포트: TCP 8787(HTTP·WebSocket), UDP 8788(PC 탐색), WebRTC 미디어는 임의 UDP.
@@ -195,4 +208,4 @@ DataChannel: `move`(커서 이동, 재전송 없음), `input`(클릭·키·제�
 
 ## 라이선스
 
-[MIT](LICENSE)
+[MIT](LICENSE). 포함한 글꼴 IBM Plex Sans KR은 SIL Open Font License 1.1을 따른다.
