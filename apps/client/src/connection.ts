@@ -1,19 +1,25 @@
 // PC 에이전트와의 연결: WebSocket 시그널링(페어링·인증) + WebRTC(영상 수신, 입력 송신, PC 메시지 수신)
 import {
+  DC_FILE_ID,
   DC_INPUT_ID,
   DC_MOVE_ID,
+  PIN_PATTERN,
   PROTOCOL_VERSION,
   WS_PATH,
   authPayload,
   fingerprintPayload,
+  pinDigestInput,
+  pinPayload,
   type AgentMsg,
   type InputMsg,
   type SignalMsg,
 } from '@pcremote/protocol';
-import { hmacHex, safeEqual } from './crypto';
+import { hmacHex, safeEqual, sha256Hex } from './crypto';
 import type { Target } from './platform';
 
-export type ConnState = 'connecting' | 'authenticating' | 'pairing' | 'signaling' | 'connected' | 'disconnected' | 'error';
+export type ConnState = 'connecting' | 'authenticating' | 'pairing' | 'pin' | 'signaling' | 'connected' | 'disconnected' | 'error';
+
+export type ReadyMsg = Extract<SignalMsg, { t: 'ready' }>;
 
 export interface ReceiverStats {
   fps?: number;
@@ -43,15 +49,17 @@ interface Handlers {
   onPaired(creds: Credentials): void;
   /** 저장된 기기 키가 더 이상 유효하지 않음 */
   onUnpaired(): void;
-  onReady(agentId: string, agentName: string): void;
+  onReady(msg: ReadyMsg): void;
   onAgentMsg(msg: AgentMsg): void;
+  /** 파일 전송 채널이 만들어짐(연결될 때마다 새로) */
+  onFileChannel(ch: RTCDataChannel): void;
 }
 
 type Stat = Record<string, unknown>;
 
 const round2 = (v: number) => Math.round(v * 100) / 100;
 const norm = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 10000) / 10000;
-const NO_RETRY = new Set(['denied', 'replaced', 'locked', 'bad-version', 'bad-signature']);
+const NO_RETRY = new Set(['denied', 'replaced', 'locked', 'bad-version', 'bad-signature', 'pin-failed', 'external-off']);
 
 export class RemoteConnection {
   private ws: WebSocket | null = null;
@@ -66,6 +74,7 @@ export class RemoteConnection {
   private errored = false;
   private prev = { bytes: 0, at: 0 };
   private creds: Credentials | null;
+  private pinNonce: string | null = null;
   /** 오류가 재시도할 수 없는 종류인지 */
   fatal = false;
 
@@ -73,9 +82,20 @@ export class RemoteConnection {
     private readonly target: Target,
     creds: Credentials | null,
     private readonly deviceName: string,
+    private readonly agentId: string,
     private readonly h: Handlers,
   ) {
     this.creds = creds;
+  }
+
+  /** 외부 접속 PIN 보내기. 형식이 틀리면 false */
+  submitPin(pin: string): boolean {
+    if (!this.pinNonce || !this.creds || !PIN_PATTERN.test(pin)) return false;
+    const digest = sha256Hex(pinDigestInput(this.agentId, pin));
+    this.signal({ t: 'pin', mac: hmacHex(digest, pinPayload(this.pinNonce, this.creds.deviceId)) });
+    this.pinNonce = null;
+    this.h.onState('authenticating');
+    return true;
   }
 
   connect() {
@@ -243,8 +263,12 @@ export class RemoteConnection {
         this.creds = { deviceId: msg.deviceId, key: msg.key };
         this.h.onPaired(this.creds);
         return;
+      case 'pin-required':
+        this.pinNonce = msg.nonce;
+        this.h.onState('pin');
+        return;
       case 'ready':
-        this.h.onReady(msg.agentId, msg.agentName);
+        this.h.onReady(msg);
         this.createPc();
         return;
       case 'sdp': {
@@ -297,6 +321,7 @@ export class RemoteConnection {
     pc.ontrack = (e) => this.h.onStream(e.streams[0] ?? new MediaStream([e.track]));
     this.moveCh = pc.createDataChannel('move', { negotiated: true, id: DC_MOVE_ID, ordered: false, maxRetransmits: 0 });
     this.inputCh = pc.createDataChannel('input', { negotiated: true, id: DC_INPUT_ID, ordered: true });
+    this.h.onFileChannel(pc.createDataChannel('file', { negotiated: true, id: DC_FILE_ID, ordered: true }));
     this.moveCh.onmessage = this.onDataMessage;
     this.inputCh.onmessage = this.onDataMessage;
     pc.onicecandidate = (e) => this.signal({ t: 'ice', candidate: e.candidate ? e.candidate.toJSON() : null });

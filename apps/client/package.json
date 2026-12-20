@@ -1,6 +1,6 @@
 {
   "name": "@pcremote/client",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "폰 웹 클라이언트 (React)",

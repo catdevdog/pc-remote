@@ -1,7 +1,7 @@
 {
   "name": "@pcremote/agent",
   "productName": "PC Remote",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "description": "PC Remote Windows 앱 (Electron)",
   "main": "dist/main.js",

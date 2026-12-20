@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { APK_PATH, DEFAULT_PORT } from '@pcremote/protocol';
-import { discover, exitApp, fetchInfo, isNative, onBackButton, sameOriginTarget, type Target } from '../platform';
+import { discover, exitApp, fetchInfo, isNative, onBackButton, resolveTarget, sameOriginTarget, type AddrKind, type Target } from '../platform';
 import { listPairings, removePairing } from '../storage';
 
 interface Item {
@@ -10,6 +10,7 @@ interface Item {
   port: number;
   paired: boolean;
   online?: boolean;
+  kind?: AddrKind;
 }
 
 function parseTarget(text: string): Target | null {
@@ -36,12 +37,20 @@ export function Home({ onConnect }: { onConnect(t: Target): void }) {
       const prev = map.get(a.agentId);
       map.set(a.agentId, { agentId: a.agentId, name: a.name, host: a.host, port: a.port, paired: !!prev?.paired, online: true });
     }
+    // 목록에 안 잡힌 등록 PC는 저장된 주소(LAN·Tailscale)를 모두 확인한다
     await Promise.all(
       [...map.values()]
         .filter((i) => i.online === undefined)
         .map(async (i) => {
-          const info = await fetchInfo({ host: i.host, port: i.port });
-          i.online = info?.agentId === i.agentId;
+          const r = i.paired ? await resolveTarget({ host: i.host, port: i.port }) : null;
+          if (r && r.info.agentId === i.agentId) {
+            i.online = true;
+            i.host = r.target.host;
+            i.kind = r.kind;
+          } else {
+            const info = r ? null : await fetchInfo({ host: i.host, port: i.port });
+            i.online = info?.agentId === i.agentId;
+          }
         }),
     );
     setItems([...map.values()].sort((a, b) => Number(!!b.online) - Number(!!a.online) || Number(b.paired) - Number(a.paired)));
@@ -77,7 +86,7 @@ export function Home({ onConnect }: { onConnect(t: Target): void }) {
       <header className="home-head">
         <div>
           <h1>PC Remote</h1>
-          <p className="muted">PC에서 PC Remote를 켜고, 폰을 같은 Wi-Fi나 PC 모바일 핫스팟에 연결하세요.</p>
+          <p className="muted">PC에서 PC Remote를 켜고, 폰을 같은 Wi-Fi나 PC 모바일 핫스팟에 연결하세요. 밖에서는 Tailscale로 연결됩니다.</p>
         </div>
         <button className="btn" onClick={() => void refresh()} disabled={scanning}>
           {scanning ? '찾는 중…' : '새로 찾기'}
@@ -93,7 +102,7 @@ export function Home({ onConnect }: { onConnect(t: Target): void }) {
                 <span className="pc-name">{i.name}</span>
                 <span className="pc-sub">
                   {i.host}
-                  {i.port !== DEFAULT_PORT ? `:${i.port}` : ''} · {i.online ? '켜짐' : i.online === false ? '꺼짐' : '확인 중'}
+                  {i.port !== DEFAULT_PORT ? `:${i.port}` : ''} · {i.online ? (i.kind === 'tailscale' ? '외부(Tailscale)' : '켜짐') : i.online === false ? '꺼짐' : '확인 중'}
                   {i.paired ? ' · 등록됨' : ' · 처음 연결'}
                 </span>
               </span>

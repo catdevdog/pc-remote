@@ -12,3 +12,5 @@ export function safeEqual(a: string, b: string): boolean {
   for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return r === 0;
 }
+
+export const sha256Hex = (data: string) => bytesToHex(sha256(utf8ToBytes(data)));

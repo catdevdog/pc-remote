@@ -12,7 +12,11 @@ import {
   WS_PATH,
   authPayload,
   isPrivateIPv4,
+  pinPayload,
+  routeOf,
+  type AgentAddress,
   type AgentInfo,
+  type Route,
   type SignalMsg,
 } from '@pcremote/protocol';
 import type { DeviceStore } from './devices';
@@ -25,7 +29,14 @@ export interface SessionInfo {
   deviceName: string;
   key: string;
   remote: string;
+  route: Route;
   screen: HelloMsg['screen'];
+}
+
+export interface AccessPolicy {
+  allowExternal: boolean;
+  /** 외부 접속 PIN 확인용 값. null이면 PIN을 묻지 않는다 */
+  pinDigest: string | null;
 }
 
 export interface PairingRequest {
@@ -65,6 +76,7 @@ const MIME: Record<string, string> = {
 const MAX_FAILS = 5;
 const LOCK_MS = 60_000;
 const PAIR_TIMEOUT_MS = 60_000;
+const PIN_TIMEOUT_MS = 90_000;
 
 const normalize = (addr: string | undefined) => (addr ?? '').replace(/^::ffff:/, '');
 const hmac = (key: string, data: string) => crypto.createHmac('sha256', key).update(data).digest('hex');
@@ -110,6 +122,9 @@ export function startSignalServer(opts: {
   apkPath: () => string | null;
   info: () => AgentInfo;
   devices: DeviceStore;
+  policy: () => AccessPolicy;
+  /** ready 메시지에 넣을 값 */
+  readyExtras: () => { addresses: AgentAddress[]; saveDir: string };
   events: ServerEvents;
 }): Promise<SignalServer> {
   const { events, devices } = opts;
@@ -171,15 +186,17 @@ export function startSignalServer(opts: {
       ws.close(1008, 'forbidden');
       return;
     }
+    const route = routeOf(remote);
     type State =
       | { s: 'hello' }
       | { s: 'auth'; nonce: string; deviceId: string; hello: HelloMsg }
+      | { s: 'pin'; nonce: string; deviceId: string; key: string; pinDigest: string; hello: HelloMsg }
       | { s: 'pair'; hello: HelloMsg }
       | { s: 'pairing' }
       | { s: 'session'; id: string };
     let st: State = { s: 'hello' };
     const abort = new AbortController();
-    const timer = setTimeout(() => {
+    let timer = setTimeout(() => {
       if (st.s === 'hello' || st.s === 'auth') ws.close(1008, 'timeout');
     }, 10_000);
 
@@ -200,13 +217,14 @@ export function startSignalServer(opts: {
       fails.delete(remote);
       devices.touch(deviceId, remote);
       const info = opts.info();
-      send(ws, { t: 'ready', sessionId: id, agentId: info.agentId, agentName: info.name });
+      send(ws, { t: 'ready', sessionId: id, agentId: info.agentId, agentName: info.name, route, ...opts.readyExtras() });
       events.onSessionStart({
         id,
         deviceId,
         deviceName: devices.name(deviceId) ?? hello.deviceName,
         key,
         remote,
+        route,
         screen: hello.screen,
       });
     };
@@ -225,7 +243,16 @@ export function startSignalServer(opts: {
           if (msg.t !== 'hello') return;
           if (isLocked(remote)) return deny('locked', '인증 실패가 반복되어 잠시 잠겼습니다. 1분 뒤 다시 시도하세요.');
           if (msg.v !== PROTOCOL_VERSION) {
-            return deny('bad-version', `버전이 맞지 않습니다(PC ${PROTOCOL_VERSION}, 폰 ${msg.v}). 앱과 PC 프로그램을 최신으로 맞추세요.`);
+            return deny(
+              'bad-version',
+              msg.v < PROTOCOL_VERSION
+                ? `폰 앱이 PC 프로그램보다 오래됐습니다(PC ${PROTOCOL_VERSION}, 폰 ${msg.v}). PC Remote 연결 탭의 '폰 앱 설치' QR로 새 앱을 받으세요.`
+                : `PC 프로그램이 폰 앱보다 오래됐습니다(PC ${PROTOCOL_VERSION}, 폰 ${msg.v}). PC Remote를 최신 버전으로 설치하세요.`,
+            );
+          }
+          if (route === 'tailscale' && !opts.policy().allowExternal) {
+            events.log('warn', `외부 접속 거부(설정에서 꺼짐): ${remote}`);
+            return deny('external-off', '이 PC는 외부 접속을 허용하지 않습니다. PC Remote 설정에서 외부 접속을 켜세요.');
           }
           const deviceName = typeof msg.deviceName === 'string' ? msg.deviceName.slice(0, 60) : '';
           const hello: HelloMsg = { ...msg, deviceName };
@@ -247,7 +274,25 @@ export function startSignalServer(opts: {
             fail(remote, '기기 인증 실패');
             return deny('auth-failed', '기기 인증에 실패했습니다. PC에서 기기가 해제됐다면 다시 페어링하세요.');
           }
+          const pinDigest = route === 'tailscale' ? opts.policy().pinDigest : null;
+          if (pinDigest) {
+            // 외부 연결: 기기 키에 더해 사람이 아는 PIN을 한 번 더 확인한다
+            const nonce = crypto.randomBytes(16).toString('hex');
+            st = { s: 'pin', nonce, deviceId: st.deviceId, key, pinDigest, hello: st.hello };
+            clearTimeout(timer);
+            timer = setTimeout(() => ws.close(1008, 'timeout'), PIN_TIMEOUT_MS);
+            send(ws, { t: 'pin-required', nonce });
+            return;
+          }
           return startSession(st.deviceId, key, st.hello);
+        }
+        case 'pin': {
+          if (msg.t !== 'pin' || typeof msg.mac !== 'string') return;
+          if (!safeEqual(msg.mac, hmac(st.pinDigest, pinPayload(st.nonce, st.deviceId)))) {
+            fail(remote, '외부 접속 PIN 불일치');
+            return deny('pin-failed', 'PIN이 맞지 않습니다. 다시 연결해 PIN을 입력하세요.');
+          }
+          return startSession(st.deviceId, st.key, st.hello);
         }
         case 'pair': {
           if (msg.t !== 'pair-request') return;

@@ -1,4 +1,4 @@
-import { KEY_NAMES, MAX_CLIPBOARD, type InputMsg, type KeyName, type MouseButton, type QualityPreset } from '@pcremote/protocol';
+import { KEY_NAMES, MAX_CLIPBOARD, QUALITY_PRESET_ORDER, type InputMsg, type KeyName, type MouseButton, type QualityPreset } from '@pcremote/protocol';
 import { createWinInput } from './input-win';
 
 export interface Rect {
@@ -44,7 +44,7 @@ function createLoggingInput(log: Log): InputBackend {
 const BUTTONS: readonly MouseButton[] = ['left', 'right', 'middle'];
 const KEYS = new Set<string>(KEY_NAMES);
 const MAX_TEXT = 512;
-const PRESETS: readonly QualityPreset[] = ['speed', 'balanced', 'quality'];
+const PRESETS: readonly QualityPreset[] = QUALITY_PRESET_ORDER;
 
 const num = (v: unknown, lim: number): number | null =>
   typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= lim ? v : null;
@@ -89,6 +89,8 @@ export function sanitizeInput(raw: unknown): InputMsg | null {
         : null;
     case 'quality':
       return PRESETS.includes(m.preset as QualityPreset) ? { t: 'quality', preset: m.preset as QualityPreset } : null;
+    case 'display':
+      return typeof m.id === 'string' && /^[\w-]{1,32}$/.test(m.id) ? { t: 'display', id: m.id } : null;
     default:
       return null;
   }

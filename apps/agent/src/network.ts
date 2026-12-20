@@ -1,15 +1,17 @@
 import os from 'node:os';
-import { isPrivateIPv4 } from '@pcremote/protocol';
+import { isCgnatIPv4, isPrivateIPv4, type AgentAddress } from '@pcremote/protocol';
 
 export interface LocalAddress {
   iface: string;
   address: string;
+  kind: AgentAddress['kind'];
   hint?: string;
 }
 
 const HOTSPOT_IP = '192.168.137.1';
+const ORDER: Record<AgentAddress['kind'], number> = { hotspot: 0, lan: 1, tailscale: 2 };
 
-/** 폰이 접속할 수 있는 사설 IPv4 주소 목록. 핫스팟 주소를 맨 앞에 둔다 */
+/** 폰이 접속할 수 있는 사설 IPv4 주소 목록. 핫스팟 → 일반 LAN → Tailscale 순 */
 export function listLocalAddresses(): LocalAddress[] {
   const out: LocalAddress[] = [];
   for (const [iface, list] of Object.entries(os.networkInterfaces())) {
@@ -17,11 +19,10 @@ export function listLocalAddresses(): LocalAddress[] {
       const family = a.family as string | number;
       if ((family !== 'IPv4' && family !== 4) || a.internal) continue;
       if (!isPrivateIPv4(a.address) || a.address.startsWith('127.')) continue;
-      let hint: string | undefined;
-      if (a.address === HOTSPOT_IP) hint = 'PC 핫스팟';
-      else if (a.address.startsWith('100.')) hint = 'Tailscale 등 VPN';
-      out.push({ iface, address: a.address, hint });
+      const kind: AgentAddress['kind'] = a.address === HOTSPOT_IP ? 'hotspot' : isCgnatIPv4(a.address) ? 'tailscale' : 'lan';
+      const hint = kind === 'hotspot' ? 'PC 핫스팟' : kind === 'tailscale' ? (/tailscale/i.test(iface) ? 'Tailscale' : 'Tailscale·VPN') : undefined;
+      out.push({ iface, address: a.address, kind, hint });
     }
   }
-  return out.sort((x, y) => Number(y.address === HOTSPOT_IP) - Number(x.address === HOTSPOT_IP));
+  return out.sort((x, y) => ORDER[x.kind] - ORDER[y.kind]);
 }

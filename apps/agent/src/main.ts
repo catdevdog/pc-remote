@@ -6,9 +6,11 @@ import {
   Tray,
   clipboard,
   desktopCapturer,
+  dialog,
   ipcMain,
   nativeImage,
   powerSaveBlocker,
+  safeStorage,
   screen,
   session,
   shell,
@@ -28,23 +30,33 @@ import {
   DISCOVERY_MAGIC,
   DISCOVERY_PORT,
   MAX_CLIPBOARD,
+  PIN_PATTERN,
   PROTOCOL_VERSION,
   QUALITY_PRESETS,
+  QUALITY_PRESET_ORDER,
   fingerprintPayload,
+  pinDigestInput,
+  type AgentAddress,
   type AgentInfo,
   type AgentMsg,
+  type DisplayInfo,
+  type FileMsg,
   type QualityPreset,
+  type Route,
   type SenderStats,
   type SignalMsg,
   type StreamConfig,
   type VideoCodec,
 } from '@pcremote/protocol';
-import type { ControlState, LogLevel, PairPayload, SessionStartPayload, Settings } from './bridge';
+import type { ControlState, LogLevel, OutgoingFileJob, PairPayload, SessionStartPayload, Settings } from './bridge';
+import { readClipboardFiles } from './clipboard-files';
 import { DeviceStore } from './devices';
 import { startDiscovery } from './discovery';
+import { FileHub } from './files';
 import { createInputBackend, sanitizeInput, type Rect } from './input';
 import { listLocalAddresses } from './network';
 import { startSignalServer, type PairingRequest, type SessionInfo, type SignalServer } from './server';
+import { tailscaleState } from './tailscale';
 
 // ── Chromium 스위치: app ready 전에 넣어야 한다 ─────────────────────────
 // WebRTC ICE 후보의 사설 IP를 mDNS(.local)로 가리지 않게 한다. 핫스팟처럼 mDNS 해석이 안 되는 망에서도 직결되게 하기 위함
@@ -89,6 +101,8 @@ function log(level: LogLevel, msg: string) {
 interface Persisted {
   agentId: string;
   settings: Settings;
+  /** 외부 접속 PIN 확인값(DPAPI로 암호화) */
+  pin?: { enc: boolean; data: string };
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -98,9 +112,14 @@ const DEFAULT_SETTINGS: Settings = {
   defaultPreset: 'balanced',
   codec: 'H264',
   notifyOnConnect: true,
+  allowExternal: true,
+  externalPreset: 'saver',
+  externalPin: false,
+  fileReceive: true,
+  downloadDir: '',
 };
 const CODECS: VideoCodec[] = ['H264', 'VP8', 'VP9', 'AV1'];
-const PRESETS: QualityPreset[] = ['speed', 'balanced', 'quality'];
+const PRESETS: readonly QualityPreset[] = QUALITY_PRESET_ORDER;
 const configPath = () => path.join(app.getPath('userData'), 'pc-remote.json');
 
 function sanitizeSettings(s: Partial<Settings>, base: Settings): Settings {
@@ -112,15 +131,22 @@ function sanitizeSettings(s: Partial<Settings>, base: Settings): Settings {
     notifyOnConnect: bool(s.notifyOnConnect, base.notifyOnConnect),
     defaultPreset: PRESETS.includes(s.defaultPreset as QualityPreset) ? (s.defaultPreset as QualityPreset) : base.defaultPreset,
     codec: CODECS.includes(s.codec as VideoCodec) ? (s.codec as VideoCodec) : base.codec,
+    allowExternal: bool(s.allowExternal, base.allowExternal),
+    externalPreset: PRESETS.includes(s.externalPreset as QualityPreset) ? (s.externalPreset as QualityPreset) : base.externalPreset,
+    externalPin: bool(s.externalPin, base.externalPin),
+    fileReceive: bool(s.fileReceive, base.fileReceive),
+    downloadDir: typeof s.downloadDir === 'string' && (s.downloadDir === '' || path.isAbsolute(s.downloadDir)) ? s.downloadDir : base.downloadDir,
   };
 }
 
 function loadConfig(): Persisted {
   try {
     const raw = JSON.parse(fs.readFileSync(configPath(), 'utf8')) as Partial<Persisted>;
+    const pin = raw.pin && typeof raw.pin.data === 'string' ? { enc: raw.pin.enc === true, data: raw.pin.data } : undefined;
     return {
       agentId: typeof raw.agentId === 'string' ? raw.agentId : crypto.randomUUID(),
       settings: sanitizeSettings(raw.settings ?? {}, DEFAULT_SETTINGS),
+      pin,
     };
   } catch {
     return { agentId: crypto.randomUUID(), settings: { ...DEFAULT_SETTINGS } };
@@ -136,10 +162,43 @@ function saveConfig() {
   }
 }
 
-function streamConfig(): StreamConfig {
-  const p = QUALITY_PRESETS[cfg.settings.defaultPreset];
+function streamConfig(preset: QualityPreset): StreamConfig {
+  const p = QUALITY_PRESETS[preset];
   return { ...DEFAULT_STREAM_CONFIG, codec: cfg.settings.codec, maxBitrate: p.maxBitrate, maxLongSide: p.longSide, contentHint: p.hint };
 }
+
+// ── 외부 접속 PIN ───────────────────────────────────────────────────
+function pinDigest(): string | null {
+  const p = cfg.pin;
+  if (!p) return null;
+  try {
+    return p.enc ? safeStorage.decryptString(Buffer.from(p.data, 'base64')) : p.data;
+  } catch (e) {
+    log('error', `PIN을 읽지 못했습니다. 다시 설정하세요: ${(e as Error).message}`);
+    return null;
+  }
+}
+
+function setPin(pin: string): string | null {
+  if (pin === '') {
+    delete cfg.pin;
+    cfg.settings.externalPin = false;
+    saveConfig();
+    log('info', '외부 접속 PIN 삭제');
+    return null;
+  }
+  if (!PIN_PATTERN.test(pin)) return 'PIN은 숫자 4~8자리로 정하세요.';
+  const digest = crypto.createHash('sha256').update(pinDigestInput(cfg.agentId, pin)).digest('hex');
+  const enc = safeStorage.isEncryptionAvailable();
+  cfg.pin = { enc, data: enc ? safeStorage.encryptString(digest).toString('base64') : digest };
+  cfg.settings.externalPin = true;
+  saveConfig();
+  log('info', '외부 접속 PIN 설정');
+  return null;
+}
+
+const downloadDir = () => cfg.settings.downloadDir || path.join(app.getPath('downloads'), 'PC Remote');
+const downloadDirLabel = () => (cfg.settings.downloadDir ? cfg.settings.downloadDir : '다운로드\\PC Remote');
 
 function applyAutoStart() {
   if (!app.isPackaged || process.platform !== 'win32') return;
@@ -152,6 +211,7 @@ interface Current {
   deviceId: string;
   deviceName: string;
   remote: string;
+  route: Route;
   key: string;
   startedAt: number;
 }
@@ -173,8 +233,23 @@ let sessionTimers: NodeJS.Timeout[] = [];
 let lastClip = '';
 let pending: { payload: PairPayload; resolve: (ok: boolean) => void } | null = null;
 const qrCache = new Map<string, string>();
+/** 사용자가 고른 캡처 모니터(앱이 켜져 있는 동안 기억). null = 주 모니터 */
+let selectedDisplayId: number | null = null;
 
 const input = createInputBackend(log);
+
+const files = new FileHub({
+  saveDir: downloadDir,
+  canReceive: () => cfg.settings.fileReceive,
+  sendCtl: (msg: FileMsg) => current && captureWin?.webContents.send('session:file-ctl', current.id, msg),
+  startOut: (job: OutgoingFileJob) => {
+    if (current) captureWin?.webContents.send('session:file-out', current.id, job);
+    else files.progress(job.id, 0, 'error', '연결이 없습니다');
+  },
+  onChange: () => void pushState(),
+  onSaved: (name, full) => notify('파일 받음', `${name} · ${downloadDirLabel()}`, () => shell.showItemInFolder(full)),
+  log,
+});
 
 function apkPath(): string | null {
   const candidates = app.isPackaged
@@ -203,7 +278,59 @@ const safeEqual = (a: string, b: string) => {
 };
 
 // ── 캡처 대상 모니터 ─────────────────────────────────────────────────
-const targetDisplay = (): Display => screen.getPrimaryDisplay();
+function targetDisplay(): Display {
+  if (selectedDisplayId !== null) {
+    const d = screen.getAllDisplays().find((x) => x.id === selectedDisplayId);
+    if (d) return d;
+  }
+  return screen.getPrimaryDisplay();
+}
+
+function listDisplays(): DisplayInfo[] {
+  const primary = screen.getPrimaryDisplay().id;
+  return screen
+    .getAllDisplays()
+    .slice()
+    .sort((a, b) => a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y)
+    .map((d, i) => ({
+      id: String(d.id),
+      label: d.label?.trim() || `모니터 ${i + 1}`,
+      width: Math.round(d.size.width * d.scaleFactor),
+      height: Math.round(d.size.height * d.scaleFactor),
+      primary: d.id === primary,
+    }));
+}
+
+function sendDisplays() {
+  sendAgentMsg({ t: 'displays', list: listDisplays(), current: String(targetDisplay().id) });
+}
+
+/** 캡처 모니터 변경. 입력 좌표 기준을 먼저 바꾸고 캡처 창이 트랙을 교체한다 */
+function selectDisplay(id: string) {
+  const d = screen.getAllDisplays().find((x) => String(x.id) === id);
+  if (!d || !current) return;
+  if (d.id === targetDisplay().id) {
+    sendDisplays();
+    return;
+  }
+  selectedDisplayId = d.id;
+  updateInputTarget();
+  log('info', `캡처 모니터 변경: ${d.label || d.id} (${d.bounds.width}x${d.bounds.height})`);
+  captureWin?.webContents.send('session:switch-display', current.id);
+}
+
+function onDisplaysChanged() {
+  if (!current) return;
+  const exists = selectedDisplayId === null || screen.getAllDisplays().some((d) => d.id === selectedDisplayId);
+  updateInputTarget();
+  if (!exists) {
+    selectedDisplayId = null;
+    log('warn', '캡처 중인 모니터가 분리돼 주 모니터로 바꿉니다');
+    captureWin?.webContents.send('session:switch-display', current.id);
+  } else {
+    sendDisplays();
+  }
+}
 const toPhysical = (r: Rect): Rect => (process.platform === 'win32' ? screen.dipToScreenRect(null, r) : r);
 
 function updateInputTarget() {
@@ -303,7 +430,7 @@ async function pushState() {
       return { ...a, url, qr: await qr(url) };
     }),
   );
-  const first = list[0];
+  const first = list.find((a) => a.kind !== 'tailscale') ?? list[0];
   const apkUrl = apkPath() && first ? `http://${first.address}:${PORT}${APK_PATH}` : null;
   const state: ControlState = {
     version: app.getVersion(),
@@ -316,12 +443,25 @@ async function pushState() {
     addresses,
     apk: apkUrl ? { url: apkUrl, qr: await qr(apkUrl) } : null,
     session: current
-      ? { id: current.id, deviceId: current.deviceId, deviceName: current.deviceName, remote: current.remote, startedAt: current.startedAt }
+      ? {
+          id: current.id,
+          deviceId: current.deviceId,
+          deviceName: current.deviceName,
+          remote: current.remote,
+          route: current.route,
+          startedAt: current.startedAt,
+          display: String(targetDisplay().id),
+        }
       : null,
+    displays: listDisplays(),
     devices: devices.list(),
     stats: current ? lastStats : null,
     cpu,
     settings: cfg.settings,
+    pinSet: !!cfg.pin,
+    downloadDir: downloadDir(),
+    tailscale: tailscaleState(list),
+    transfers: files.list(),
     logs: logs.slice(-60),
   };
   mainWin.webContents.send('control:state', state);
@@ -375,21 +515,25 @@ function stopSessionTimers() {
 }
 
 function onSessionStart(s: SessionInfo) {
-  current = { id: s.id, deviceId: s.deviceId, deviceName: s.deviceName, remote: s.remote, key: s.key, startedAt: Date.now() };
+  current = { id: s.id, deviceId: s.deviceId, deviceName: s.deviceName, remote: s.remote, route: s.route, key: s.key, startedAt: Date.now() };
   lastStats = null;
   updateInputTarget();
   if (sleepBlocker === null) sleepBlocker = powerSaveBlocker.start('prevent-display-sleep');
   const clamp = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(8000, Math.max(0, v)) : 0);
+  const preset = s.route === 'tailscale' ? cfg.settings.externalPreset : cfg.settings.defaultPreset;
   const payload: SessionStartPayload = {
     sessionId: s.id,
-    config: streamConfig(),
-    preset: cfg.settings.defaultPreset,
+    config: streamConfig(preset),
+    preset,
     phoneScreen: { long: clamp(s.screen?.long), short: clamp(s.screen?.short) },
+    route: s.route,
   };
   captureWin?.webContents.send('session:start', payload);
   startSessionTimers();
-  log('info', `세션 시작: ${s.deviceName} (${s.remote})`);
-  if (cfg.settings.notifyOnConnect) notify('원격 연결됨', `${s.deviceName}에서 이 PC를 제어하고 있습니다.`, showMain);
+  log('info', `세션 시작: ${s.deviceName} (${s.remote}, ${s.route === 'tailscale' ? '외부/Tailscale' : 'LAN'}, 화질 ${preset})`);
+  // 외부 연결은 설정과 관계없이 항상 알린다
+  if (s.route === 'tailscale') notify('외부에서 원격 연결됨', `${s.deviceName}이(가) Tailscale(${s.remote})로 이 PC를 제어하고 있습니다.`, showMain);
+  else if (cfg.settings.notifyOnConnect) notify('원격 연결됨', `${s.deviceName}에서 이 PC를 제어하고 있습니다.`, showMain);
   updateTray();
   void pushState();
 }
@@ -399,6 +543,7 @@ function onSessionEnd(id: string) {
   if (current?.id !== id) return; // 교체된 이전 세션의 종료 이벤트
   log('info', `세션 종료: ${current.deviceName}`);
   current = null;
+  files.abortAll('연결이 끊겼습니다');
   stopSessionTimers();
   input.releaseAll();
   if (sleepBlocker !== null) {
@@ -520,6 +665,8 @@ function showMain() {
     },
   });
   void mainWin.loadFile(path.join(STATIC_DIR, 'control.html'));
+  // 파일을 창에 떨어뜨려도 그 파일로 이동하지 않게
+  mainWin.webContents.on('will-navigate', (e) => e.preventDefault());
   mainWin.on('close', (e) => {
     if (quitting) return;
     e.preventDefault();
@@ -560,7 +707,7 @@ function quit() {
 }
 
 // ── IPC ─────────────────────────────────────────────────────────────
-const fromCapture = (e: IpcMainEvent) => captureWin !== null && e.sender === captureWin.webContents;
+const fromCapture = (e: IpcMainEvent | IpcMainInvokeEvent) => captureWin !== null && e.sender === captureWin.webContents;
 const fromMain = (e: IpcMainInvokeEvent | IpcMainEvent) => mainWin !== null && e.sender === mainWin.webContents;
 const fromPair = (e: IpcMainEvent) => pairWin !== null && e.sender === pairWin.webContents;
 
@@ -586,6 +733,10 @@ ipcMain.on('capture:input', (e, id: string, raw: unknown) => {
       return;
     }
     if (msg.t === 'quality') return; // 캡처 창이 직접 적용
+    if (msg.t === 'display') {
+      selectDisplay(msg.id);
+      return;
+    }
     input.handle(msg);
   } catch (err) {
     log('error', `입력 처리 실패: ${(err as Error).message}`);
@@ -597,6 +748,36 @@ ipcMain.on('capture:stats', (e, s: SenderStats) => {
 ipcMain.on('capture:log', (e, level: LogLevel, msg: string) => {
   if (fromCapture(e)) log(level, `[capture] ${msg}`);
 });
+ipcMain.on('capture:channel-open', (e, id: string) => {
+  if (fromCapture(e) && current?.id === id) sendDisplays();
+});
+ipcMain.on('capture:display-switched', (e, id: string, ok: boolean, message?: string) => {
+  if (!fromCapture(e) || current?.id !== id) return;
+  if (!ok) log('error', `모니터 전환 실패: ${message ?? ''}`);
+  sendDisplays();
+  void pushState();
+});
+ipcMain.on('capture:file-in', (e, id: string, msg: unknown) => {
+  if (!fromCapture(e) || current?.id !== id) return;
+  files.handleCtl(msg, () => {
+    readClipboardFiles()
+      .catch((err: Error) => {
+        log('warn', `복사한 파일 목록을 읽지 못했습니다: ${err.message}`);
+        return [] as string[];
+      })
+      .then((paths) => files.enqueue(paths, 'PC 클립보드'));
+  });
+});
+ipcMain.on('capture:file-data', (e, id: string, data: ArrayBuffer | Uint8Array) => {
+  if (fromCapture(e) && current?.id === id) files.handleData(data);
+});
+ipcMain.handle('capture:file-read', (e, id: string, offset: number, length: number) => {
+  if (!fromCapture(e) || typeof id !== 'string' || !Number.isInteger(offset) || !Number.isInteger(length)) return null;
+  return files.read(id, offset, length);
+});
+ipcMain.on('capture:file-out-progress', (e, sid: string, id: string, sent: number, state: 'active' | 'done' | 'error' | 'canceled', message?: string) => {
+  if (fromCapture(e)) files.progress(id, sent, state, message);
+});
 
 ipcMain.handle('control:set-settings', (e, partial: Partial<Settings>) => {
   if (!fromMain(e)) return;
@@ -606,6 +787,53 @@ ipcMain.handle('control:set-settings', (e, partial: Partial<Settings>) => {
   updateTray();
   log('info', `설정 변경: ${JSON.stringify(cfg.settings)}`);
   void pushState();
+});
+ipcMain.handle('control:set-pin', (e, pin: unknown) => {
+  if (!fromMain(e) || typeof pin !== 'string') return '잘못된 요청입니다.';
+  const err = setPin(pin);
+  void pushState();
+  return err;
+});
+ipcMain.handle('control:pick-download-dir', async (e) => {
+  if (!fromMain(e) || !mainWin) return;
+  const r = await dialog.showOpenDialog(mainWin, {
+    title: '받은 파일 저장 폴더',
+    defaultPath: downloadDir(),
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (r.canceled || !r.filePaths[0]) return;
+  cfg.settings.downloadDir = r.filePaths[0];
+  saveConfig();
+  log('info', `저장 폴더 변경: ${cfg.settings.downloadDir}`);
+  void pushState();
+});
+ipcMain.on('control:open-download-dir', (e) => {
+  if (!fromMain(e)) return;
+  const dir = downloadDir();
+  fs.mkdirSync(dir, { recursive: true });
+  void shell.openPath(dir);
+});
+const sendPaths = (paths: string[], origin: string) => {
+  if (!current) {
+    notify('보낼 수 없음', '폰이 연결돼 있을 때만 파일을 보낼 수 있습니다.');
+    return;
+  }
+  void files.enqueue(paths, origin);
+};
+ipcMain.on('control:send-files', (e, paths: unknown) => {
+  if (!fromMain(e) || !Array.isArray(paths)) return;
+  sendPaths(paths.filter((p): p is string => typeof p === 'string' && path.isAbsolute(p)), 'PC 창에 놓기');
+});
+ipcMain.on('control:pick-send-files', async (e) => {
+  if (!fromMain(e) || !mainWin) return;
+  const r = await dialog.showOpenDialog(mainWin, { title: '폰으로 보낼 파일', properties: ['openFile', 'multiSelections'] });
+  if (!r.canceled) sendPaths(r.filePaths, '파일 선택');
+});
+ipcMain.on('control:cancel-transfer', (e, id: unknown) => fromMain(e) && typeof id === 'string' && files.cancel(id));
+ipcMain.on('control:clear-transfers', (e) => fromMain(e) && files.clearFinished());
+ipcMain.on('control:open-external', (e, url: unknown) => {
+  // 안내 링크만 연다
+  if (fromMain(e) && typeof url === 'string' && /^https:\/\/(tailscale\.com|github\.com\/catdevdog\/pc-remote)(\/|$)/.test(url)) void shell.openExternal(url);
 });
 ipcMain.on('control:disconnect', (e) => fromMain(e) && server?.kick('PC에서 연결을 끊었습니다.'));
 ipcMain.on('control:remove-device', (e, id: string) => {
@@ -680,6 +908,14 @@ app.whenReady().then(async () => {
       apkPath,
       info: agentInfo,
       devices,
+      policy: () => ({ allowExternal: cfg.settings.allowExternal, pinDigest: cfg.settings.externalPin ? pinDigest() : null }),
+      readyExtras: () => {
+        const list = listLocalAddresses();
+        const addresses: AgentAddress[] = list.map((a) => ({ host: a.address, kind: a.kind }));
+        const dns = tailscaleState(list).dnsName;
+        if (dns) addresses.push({ host: dns, kind: 'tailscale' });
+        return { addresses, saveDir: downloadDirLabel() };
+      },
       events: { onSessionStart, onSessionEnd, onSignal, requestPairing, log },
     });
     log('info', `서버 시작: 포트 ${PORT}, 클라이언트 ${CLIENT_DIR}, APK ${apkPath() ?? '없음'}`);
@@ -693,7 +929,9 @@ app.whenReady().then(async () => {
     log,
   );
 
-  screen.on('display-metrics-changed', () => current && updateInputTarget());
+  screen.on('display-metrics-changed', onDisplaysChanged);
+  screen.on('display-added', onDisplaysChanged);
+  screen.on('display-removed', onDisplaysChanged);
   let tick = 0;
   setInterval(() => {
     sampleCpu();

@@ -1,7 +1,7 @@
 {
   "name": "pc-remote",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "폰에서 Windows PC 화면을 보고 조작하는 원격 제어 앱 (같은 Wi-Fi·핫스팟)",
   "workspaces": [
     "packages/*",

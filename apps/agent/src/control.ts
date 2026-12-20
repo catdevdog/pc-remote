@@ -1,5 +1,5 @@
 // 메인 창: 연결 상태·QR, 기기 관리, 설정, 진단
-import type { ControlBridge, ControlState, Settings } from './bridge';
+import type { ControlBridge, ControlState, Settings, TransferView } from './bridge';
 
 declare global {
   interface Window {
@@ -42,17 +42,38 @@ function duration(ms: number) {
 
 const date = (ts: number) => new Date(ts).toLocaleDateString('ko-KR', { year: '2-digit', month: 'numeric', day: 'numeric' });
 
+function bytes(n: number) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 ** 2) return `${(n / 1024).toFixed(0)} KB`;
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(2)} GB`;
+}
+
+const XFER_STATE: Record<TransferView['state'], string> = {
+  queued: '대기',
+  active: '진행 중',
+  done: '완료',
+  error: '실패',
+  canceled: '취소됨',
+};
+
 function renderConnect(st: ControlState) {
   $('client-warning').hidden = st.clientBuilt;
   const s = st.session;
   $('status').classList.toggle('on', !!s);
-  $('status-title').textContent = s ? `${s.deviceName} 연결됨` : '대기 중';
+  $('status-title').innerHTML = s
+    ? `${esc(s.deviceName)} 연결됨 ${s.route === 'tailscale' ? '<span class="tag ext">외부 · Tailscale</span>' : ''}`
+    : '대기 중';
+  const disp = s && st.displays.length > 1 ? st.displays.find((d) => d.id === s.display) : undefined;
   $('status-desc').textContent = s
-    ? `${s.remote} · ${duration(Date.now() - s.startedAt)}`
+    ? `${s.remote} · ${duration(Date.now() - s.startedAt)}${disp ? ` · ${disp.label}` : ''}`
     : st.addresses.length
       ? '폰에서 앱을 열거나 아래 주소로 접속하세요.'
       : '폰이 접속할 수 있는 네트워크가 없습니다. Wi-Fi 또는 모바일 핫스팟을 켜세요.';
   $<HTMLButtonElement>('btn-disconnect').disabled = !s;
+  $<HTMLButtonElement>('btn-send-files').disabled = !s;
+  renderTransfers(st);
+  renderTailscale(st);
 
   $('apk-card').hidden = !st.apk;
   if (st.apk) $<HTMLImageElement>('apk-qr').src = st.apk.qr;
@@ -73,6 +94,61 @@ function renderConnect(st: ControlState) {
       : '<div class="empty">사설 네트워크 주소가 없습니다.</div>';
   }
 }
+
+function renderTransfers(st: ControlState) {
+  const list = st.transfers;
+  $('btn-clear-xfers').hidden = !list.some((t) => t.state !== 'active' && t.state !== 'queued');
+  $('transfers').innerHTML = list
+    .map((t) => {
+      const pct = t.size ? Math.round((t.done / t.size) * 100) : t.state === 'done' ? 100 : 0;
+      const live = t.state === 'active' || t.state === 'queued';
+      const meta = `${t.dir === 'in' ? '폰 → PC' : 'PC → 폰'} · ${live ? `${bytes(t.done)} / ` : ''}${bytes(t.size)} · ${XFER_STATE[t.state]}${t.message ? ` · ${esc(t.message)}` : ''}`;
+      return `<div class="xfer ${t.state}">
+        <span class="dir">${t.dir === 'in' ? '↓' : '↑'}</span><span class="name" title="${esc(t.name)}">${esc(t.name)}</span>
+        ${live ? `<button class="btn" data-cancel="${esc(t.id)}">취소</button>` : '<span></span>'}
+        <div class="bar"><i style="width:${pct}%"></i></div><div class="meta">${meta}</div></div>`;
+    })
+    .join('');
+}
+
+$('transfers').addEventListener('click', (e) => {
+  const id = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-cancel]')?.dataset.cancel;
+  if (id) ctl.cancelTransfer(id);
+});
+
+function renderTailscale(st: ControlState) {
+  const ts = st.tailscale;
+  const tag = $('ts-tag');
+  const body = $('ts-body');
+  const key = JSON.stringify([ts, st.settings.allowExternal, st.settings.externalPin, st.pinSet]);
+  if (body.dataset.key === key) return;
+  body.dataset.key = key;
+  if (!ts.installed) {
+    tag.textContent = '설치 안 됨';
+    body.innerHTML = `<p class="small muted" style="margin-top:0">PC와 폰에 Tailscale을 설치하고 같은 계정으로 로그인하면 LTE나 다른 Wi-Fi에서도 이 PC에 연결할 수 있습니다. 공유기 설정이나 서버는 필요 없습니다.</p>
+      <div class="row"><button class="btn primary" data-url="https://tailscale.com/download">Tailscale 내려받기</button></div>`;
+    return;
+  }
+  if (!ts.connected) {
+    tag.textContent = '꺼짐';
+    body.innerHTML = '<p class="small muted" style="margin-top:0">Tailscale이 설치돼 있지만 연결돼 있지 않습니다. 트레이의 Tailscale 아이콘에서 로그인(Connect)하세요.</p>';
+    return;
+  }
+  tag.textContent = st.settings.allowExternal ? '사용 가능' : '외부 접속 꺼짐';
+  tag.className = `tag${st.settings.allowExternal ? '' : ' ext'}`;
+  body.innerHTML = `<div class="ts-line"><span class="mono" style="font-size:15px">${esc(ts.ip)}</span>${ts.dnsName ? `<span class="mono muted">${esc(ts.dnsName)}</span>` : ''}</div>
+    <ol class="small muted" style="margin:10px 0 0; padding-left:18px; line-height:1.7">
+      <li>폰에 Tailscale 앱을 설치하고 이 PC와 같은 계정으로 로그인합니다.</li>
+      <li>집(같은 Wi-Fi)에서 폰 앱으로 이 PC에 한 번 연결합니다. 앱이 외부 주소를 기억합니다.</li>
+      <li>밖에서는 폰 Tailscale을 켠 채 PC Remote 앱에서 이 PC를 누르면 됩니다.</li>
+    </ol>
+    <p class="small muted" style="margin:8px 0 0">외부 연결은 항상 알림을 띄웁니다. ${st.settings.externalPin && st.pinSet ? 'PIN 확인을 사용 중입니다.' : '설정에서 외부 접속 PIN을 켤 수 있습니다.'}</p>`;
+}
+
+$('ts-body').addEventListener('click', (e) => {
+  const url = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-url]')?.dataset.url;
+  if (url) ctl.openExternal(url);
+});
 
 function renderDevices(st: ControlState) {
   const body = $('devices');
@@ -126,13 +202,22 @@ $('devices').addEventListener('click', (e) => {
 });
 
 let settingsFilled = false;
-const SETTING_BOOLS = ['autoStart', 'startHidden', 'clipboardSync', 'notifyOnConnect'] as const;
+const SETTING_BOOLS = ['autoStart', 'startHidden', 'clipboardSync', 'notifyOnConnect', 'allowExternal', 'fileReceive'] as const;
 
 function renderSettings(st: ControlState) {
+  // 서버 쪽에서 바뀔 수 있는 값은 매번 맞춘다
+  $<HTMLInputElement>('s-externalPin').checked = st.settings.externalPin && st.pinSet;
+  $('btn-pin').textContent = st.pinSet ? 'PIN 변경' : 'PIN 설정';
+  $('pin-help').textContent = st.pinSet
+    ? '외부에서 연결할 때 기기 인증에 더해 PIN을 한 번 더 묻습니다. PIN이 설정돼 있습니다.'
+    : '외부에서 연결할 때 기기 인증에 더해 PIN을 한 번 더 묻습니다. 먼저 PIN을 정하세요.';
+  $('btn-pin-clear').hidden = !st.pinSet;
+  $('download-dir').textContent = st.downloadDir;
   if (settingsFilled) return;
   settingsFilled = true;
   for (const k of SETTING_BOOLS) $<HTMLInputElement>(`s-${k}`).checked = st.settings[k];
   $<HTMLSelectElement>('s-defaultPreset').value = st.settings.defaultPreset;
+  $<HTMLSelectElement>('s-externalPreset').value = st.settings.externalPreset;
   $<HTMLSelectElement>('s-codec').value = st.settings.codec;
 }
 
@@ -147,6 +232,73 @@ $('s-defaultPreset').addEventListener('change', (e) =>
 $('s-codec').addEventListener('change', (e) =>
   void ctl.setSettings({ codec: (e.target as HTMLSelectElement).value as Settings['codec'] }),
 );
+$('s-externalPreset').addEventListener('change', (e) =>
+  void ctl.setSettings({ externalPreset: (e.target as HTMLSelectElement).value as Settings['externalPreset'] }),
+);
+
+// ── 외부 접속 PIN ───────────────────────────────────────────────────
+const pinForm = $<HTMLFormElement>('pin-form');
+const pinInput = $<HTMLInputElement>('pin-input');
+const openPin = () => {
+  pinForm.classList.add('open');
+  $('pin-error').textContent = '';
+  pinInput.value = '';
+  pinInput.focus();
+};
+$('btn-pin').addEventListener('click', openPin);
+$('btn-pin-cancel').addEventListener('click', () => pinForm.classList.remove('open'));
+$('btn-pin-clear').addEventListener('click', () => {
+  if (!confirm('외부 접속 PIN을 지울까요? PIN 확인도 꺼집니다.')) return;
+  void ctl.setPin('').then(() => pinForm.classList.remove('open'));
+});
+pinForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  void ctl.setPin(pinInput.value.trim()).then((err) => {
+    if (err) $('pin-error').textContent = err;
+    else pinForm.classList.remove('open');
+  });
+});
+$<HTMLInputElement>('s-externalPin').addEventListener('change', (e) => {
+  const on = (e.target as HTMLInputElement).checked;
+  if (on && !state?.pinSet) {
+    (e.target as HTMLInputElement).checked = false;
+    openPin();
+    return;
+  }
+  void ctl.setSettings({ externalPin: on });
+});
+
+// ── 파일 ────────────────────────────────────────────────────────────
+$('btn-send-files').addEventListener('click', () => ctl.pickAndSendFiles());
+$('btn-open-dir').addEventListener('click', () => ctl.openDownloadDir());
+$('btn-open-dir2').addEventListener('click', () => ctl.openDownloadDir());
+$('btn-pick-dir').addEventListener('click', () => void ctl.pickDownloadDir());
+$('btn-clear-xfers').addEventListener('click', () => ctl.clearTransfers());
+
+// 창 전체를 끌어다 놓기 영역으로 쓴다
+let dragDepth = 0;
+const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+window.addEventListener('dragenter', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth++;
+  document.body.classList.toggle('dragging', !!state?.session);
+});
+window.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = state?.session ? 'copy' : 'none';
+});
+window.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) document.body.classList.remove('dragging');
+});
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  document.body.classList.remove('dragging');
+  const list = Array.from(e.dataTransfer?.files ?? []);
+  if (list.length && state?.session) ctl.sendDroppedFiles(list);
+});
 
 function row(label: string, value: unknown, cls = '') {
   const v = value === undefined || value === null || value === '' ? '-' : esc(value);

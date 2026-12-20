@@ -1,6 +1,6 @@
 {
   "name": "@pcremote/mobile",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "description": "안드로이드 앱 (Capacitor). 웹 클라이언트(apps/client)를 감싼다",
   "scripts": {

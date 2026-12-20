@@ -1,9 +1,30 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { APK_PATH, type AgentInfo, type AgentMsg, type InputMsg, type KeyName, type QualityPreset } from '@pcremote/protocol';
+import {
+  APK_PATH,
+  QUALITY_PRESET_ORDER,
+  type AgentInfo,
+  type AgentMsg,
+  type DisplayInfo,
+  type InputMsg,
+  type KeyName,
+  type QualityPreset,
+  type Route,
+} from '@pcremote/protocol';
 import { RemoteConnection, type ConnState, type ReceiverStats } from '../connection';
+import { FileTransfers, type Transfer } from '../files';
 import { GestureController } from '../gestures';
 import { KeyboardBridge } from '../keyboard';
-import { deviceName, fetchInfo, isNative, keepAwake, onBackButton, readClipboard, writeClipboard, type Target } from '../platform';
+import {
+  deviceName,
+  isNative,
+  keepAwake,
+  onBackButton,
+  readClipboard,
+  resolveTarget,
+  viewFile,
+  writeClipboard,
+  type Target,
+} from '../platform';
 import { getPairing, loadPrefs, removePairing, savePairing, savePrefs, touchPairing, type Prefs } from '../storage';
 import { IDENTITY, clampView, follow, panBy, zoomAt, zoomToPoint, type View } from '../view';
 import { Sheet, Toggle } from '../components/Sheet';
@@ -48,13 +69,31 @@ const KEYS: KeyButton[] = [
   { label: 'F11', msg: key('f11') },
 ];
 
-const PRESET_LABEL: Record<QualityPreset, string> = { speed: '속도', balanced: '균형', quality: '화질' };
-const NEXT_PRESET: Record<QualityPreset, QualityPreset> = { speed: 'balanced', balanced: 'quality', quality: 'speed' };
+const PRESET_LABEL: Record<QualityPreset, string> = { saver: '절약', speed: '속도', balanced: '균형', quality: '화질' };
+const nextPreset = (p: QualityPreset) =>
+  QUALITY_PRESET_ORDER[(QUALITY_PRESET_ORDER.indexOf(p) + 1) % QUALITY_PRESET_ORDER.length]!;
+
+function bytes(n: number) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 ** 2) return `${(n / 1024).toFixed(0)} KB`;
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(2)} GB`;
+}
+
+const XFER_STATE: Record<Transfer['state'], string> = {
+  queued: '대기',
+  active: '전송 중',
+  saving: '저장 중',
+  done: '완료',
+  error: '실패',
+  canceled: '취소됨',
+};
 
 const STATE_LABEL: Record<ConnState, string> = {
   connecting: 'PC에 접속 중…',
   authenticating: '기기 확인 중…',
   pairing: 'PC에서 허용을 눌러 주세요',
+  pin: '외부 접속 PIN을 입력하세요',
   signaling: '화면 연결 중…',
   connected: '연결됨',
   disconnected: '연결이 끊겼습니다. 다시 연결하는 중…',
@@ -87,7 +126,7 @@ export function Remote({ target, standalone, onExit }: Props) {
   const [prefs, setPrefsState] = useState<Prefs>(loadPrefs);
   const [barOpen, setBarOpen] = useState(true);
   const [keysOpen, setKeysOpen] = useState(false);
-  const [sheet, setSheet] = useState<null | 'settings' | 'clip' | 'help'>(null);
+  const [sheet, setSheet] = useState<null | 'settings' | 'clip' | 'help' | 'files' | 'displays'>(null);
   const [stats, setStats] = useState<ReceiverStats | null>(null);
   const [composing, setComposing] = useState('');
   const [kbFocused, setKbFocused] = useState(false);
@@ -97,6 +136,13 @@ export function Remote({ target, standalone, onExit }: Props) {
   const [pcClip, setPcClip] = useState('');
   const [toast, setToast] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [route, setRoute] = useState<Route | null>(null);
+  const [activeHost, setActiveHost] = useState(target.host);
+  const [displays, setDisplays] = useState<DisplayInfo[]>([]);
+  const [currentDisplay, setCurrentDisplay] = useState('');
+  const [transfers, setTransfers] = useState<Transfer[]>([]);
+  const [saveDir, setSaveDir] = useState('');
+  const [pin, setPin] = useState('');
 
   const appRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -109,6 +155,9 @@ export function Remote({ target, standalone, onExit }: Props) {
   const cursorRef = useRef({ x: 0.5, y: 0.5 });
   const autoZoomedRef = useRef(false);
   const toastTimer = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const displayRef = useRef('');
+  const filesRef = useRef<FileTransfers | null>(null);
   prefsRef.current = prefs;
 
   const typing = kbFocused || kbShown;
@@ -126,6 +175,9 @@ export function Remote({ target, standalone, onExit }: Props) {
     clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 2600);
   }, []);
+
+  if (!filesRef.current) filesRef.current = new FileTransfers(setTransfers, (m) => showToast(m));
+  const files = filesRef.current;
 
   // ── 화면 확대 ────────────────────────────────────────────────────
   const size = () => {
@@ -171,6 +223,15 @@ export function Remote({ target, standalone, onExit }: Props) {
       }
     } else if (m.t === 'quality') {
       setPreset(m.preset);
+    } else if (m.t === 'displays') {
+      setDisplays(m.list);
+      setCurrentDisplay(m.current);
+      if (displayRef.current && displayRef.current !== m.current) {
+        // 모니터가 바뀌면 확대를 풀고 화면 비율을 다시 맞춘다
+        autoZoomedRef.current = false;
+        applyView(IDENTITY);
+      }
+      displayRef.current = m.current;
     }
   };
 
@@ -188,17 +249,22 @@ export function Remote({ target, standalone, onExit }: Props) {
       if (disposed) return;
       setFatal(false);
       setPairCode(null);
-      const [inf, name] = await Promise.all([fetchInfo(target, 2500), deviceName()]);
+      setPin('');
+      const [res, name] = await Promise.all([resolveTarget(target), deviceName()]);
       if (disposed) return;
-      if (!inf) {
+      if (!res) {
         setState('disconnected');
-        setDetail(`${target.host}에서 PC Remote를 찾지 못했습니다. PC 프로그램이 켜져 있고 같은 네트워크인지 확인하세요.`);
+        setDetail(
+          `${target.host}에서 PC Remote를 찾지 못했습니다. PC 프로그램이 켜져 있고 같은 네트워크인지, 밖이라면 폰의 Tailscale이 켜져 있는지 확인하세요.`,
+        );
         schedule();
         return;
       }
+      const { target: t, info: inf } = res;
       setInfo(inf);
+      setActiveHost(t.host);
       const p = getPairing(inf.agentId);
-      const c: RemoteConnection = new RemoteConnection(target, p ? { deviceId: p.deviceId, key: p.key } : null, name, {
+      const c: RemoteConnection = new RemoteConnection(t, p ? { deviceId: p.deviceId, key: p.key } : null, name, inf.agentId, {
         onState: (s, d) => {
           if (disposed || connRef.current !== c) return;
           setState(s);
@@ -221,15 +287,20 @@ export function Remote({ target, standalone, onExit }: Props) {
           savePairing({
             agentId: inf.agentId,
             name: inf.name,
-            host: target.host,
-            port: target.port,
+            host: t.host,
+            port: t.port,
             deviceId: cr.deviceId,
             key: cr.key,
             lastConnected: Date.now(),
           }),
         onUnpaired: () => removePairing(inf.agentId),
-        onReady: (agentId, agentName) => touchPairing(agentId, target.host, target.port, agentName),
+        onReady: (m) => {
+          touchPairing(m.agentId, t.host, t.port, m.agentName, m.addresses);
+          setRoute(m.route);
+          setSaveDir(m.saveDir);
+        },
         onAgentMsg: (m) => onAgentMsg.current(m),
+        onFileChannel: (ch) => files.attach(ch),
       });
       connRef.current?.close();
       connRef.current = c;
@@ -250,18 +321,19 @@ export function Remote({ target, standalone, onExit }: Props) {
       connRef.current?.close();
       connRef.current = null;
     };
-  }, [target, attempt]);
+  }, [target, attempt, files]);
 
   // 연결 중에는 화면 유지(앱: 몰입 모드 포함)
   useEffect(() => {
     if (state !== 'connected') return;
     void keepAwake(true);
+    if (route === 'tailscale') showToast('외부(Tailscale)로 연결됨 · 데이터 절약 화질로 시작합니다');
     if (!prefsRef.current.seenHelp) {
       setSheet('help');
       setPrefs({ seenHelp: true });
     }
     return () => void keepAwake(false);
-  }, [state, setPrefs]);
+  }, [state, setPrefs, route, showToast]);
 
   // ── 제스처 ──────────────────────────────────────────────────────
   useEffect(() => {
@@ -401,7 +473,7 @@ export function Remote({ target, standalone, onExit }: Props) {
   };
 
   const cyclePreset = () => {
-    const next = NEXT_PRESET[preset];
+    const next = nextPreset(preset);
     setPreset(next);
     send({ t: 'quality', preset: next });
     showToast(`화질: ${PRESET_LABEL[next]}`);
@@ -417,6 +489,30 @@ export function Remote({ target, standalone, onExit }: Props) {
     showToast(paste ? 'PC에 붙여넣었어요' : 'PC 클립보드로 보냈어요');
     setSheet(null);
   };
+
+  const submitPin = () => {
+    if (!connRef.current?.submitPin(pin.trim())) showToast('PIN은 숫자 4~8자리입니다');
+    setPin('');
+  };
+
+  const pickFiles = () => fileInputRef.current?.click();
+  const onFilesPicked = (list: FileList | null) => {
+    const arr = Array.from(list ?? []);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (!arr.length) return;
+    files.send(arr);
+    showToast(`파일 ${arr.length}개를 PC로 보냅니다`);
+  };
+  const pullFiles = () => {
+    if (!files.pull()) showToast('연결된 뒤에 다시 시도하세요');
+  };
+  const openTransfer = async (t: Transfer) => {
+    if (!t.uri) return;
+    const err = await viewFile(t.uri, t.mime);
+    if (err) showToast(err);
+  };
+  const activeXfers = transfers.filter((t) => t.state === 'active' || t.state === 'queued' || t.state === 'saving').length;
+  const displayIndex = displays.findIndex((d) => d.id === currentDisplay);
 
   // 앱 뒤로가기: 패널 닫기 → 키보드 닫기 → 연결 끊고 목록으로
   useEffect(
@@ -449,6 +545,29 @@ export function Remote({ target, standalone, onExit }: Props) {
                 <div className="pair-code">{pairCode}</div>
                 <p className="detail">PC 화면에 같은 숫자가 보이면 허용을 누르세요. 처음 한 번만 필요합니다.</p>
               </>
+            )}
+            {state === 'pin' && (
+              <form
+                className="pin-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submitPin();
+                }}
+              >
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  maxLength={8}
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+                  placeholder="숫자 4~8자리"
+                  autoFocus
+                />
+                <button className="btn primary" type="submit">
+                  확인
+                </button>
+              </form>
             )}
             {detail && state !== 'pairing' && <p className="detail">{detail}</p>}
             <div className="overlay-actions">
@@ -519,6 +638,12 @@ export function Remote({ target, standalone, onExit }: Props) {
                 단축키
               </button>
               <button onClick={() => setSheet('clip')}>클립보드</button>
+              <button className={activeXfers ? 'on' : ''} onClick={() => setSheet('files')}>
+                {activeXfers ? `파일 ${activeXfers}` : '파일'}
+              </button>
+              {displays.length > 1 && (
+                <button onClick={() => setSheet('displays')}>모니터 {displayIndex >= 0 ? displayIndex + 1 : ''}</button>
+              )}
               <button className={zoom > 1 ? 'on' : ''} onClick={toggleZoom}>
                 {zoom > 1 ? `${zoom.toFixed(1)}x` : '확대'}
               </button>
@@ -578,6 +703,108 @@ export function Remote({ target, standalone, onExit }: Props) {
         </Sheet>
       )}
 
+      <input ref={fileInputRef} type="file" multiple hidden onChange={(e) => onFilesPicked(e.target.files)} />
+
+      {sheet === 'files' && (
+        <Sheet title="파일 전송" onClose={() => setSheet(null)}>
+          <div className="sheet-section">
+            <div className="sheet-label">폰 → PC</div>
+            <div className="sheet-actions">
+              <button className="btn primary" onClick={pickFiles}>
+                파일 보내기
+              </button>
+            </div>
+            <div className="muted small">PC의 {saveDir || '받은 파일 폴더'}에 저장됩니다.</div>
+          </div>
+          <div className="sheet-section">
+            <div className="sheet-label">PC → 폰</div>
+            <div className="sheet-actions">
+              <button className="btn" onClick={pullFiles}>
+                PC에서 복사한 파일 받기
+              </button>
+              <button className="btn" onClick={() => send({ t: 'key', k: 'c', mods: ['ctrl'] })}>
+                PC에서 복사(Ctrl+C)
+              </button>
+            </div>
+            <div className="muted small">
+              PC 탐색기에서 파일을 고르고 복사한 뒤 받기를 누르세요. PC 앱 창에 파일을 끌어다 놓아도 폰으로 옵니다.
+              {isNative ? ' 받은 파일은 다운로드/PC Remote 폴더에 저장됩니다.' : ''}
+            </div>
+          </div>
+          {transfers.length > 0 && (
+            <div className="sheet-section">
+              <div className="sheet-label">
+                전송 목록
+                <button className="link" onClick={() => files.clearFinished()}>
+                  끝난 항목 지우기
+                </button>
+              </div>
+              <ul className="xfers">
+                {transfers.map((t) => {
+                  const live = t.state === 'active' || t.state === 'queued' || t.state === 'saving';
+                  const pct = t.size ? Math.round((t.done / t.size) * 100) : t.state === 'done' ? 100 : 0;
+                  return (
+                    <li key={t.id} className={`xfer ${t.state}`}>
+                      <div className="xfer-top">
+                        <span className="xfer-dir">{t.dir === 'up' ? '↑' : '↓'}</span>
+                        <span className="xfer-name">{t.name}</span>
+                        {live && (
+                          <button className="link" onClick={() => files.cancel(t.id)}>
+                            취소
+                          </button>
+                        )}
+                        {t.state === 'done' && t.dir === 'down' && t.uri && isNative && (
+                          <button className="link" onClick={() => void openTransfer(t)}>
+                            열기
+                          </button>
+                        )}
+                      </div>
+                      <div className="xfer-bar">
+                        <i style={{ width: `${pct}%` }} />
+                      </div>
+                      <div className="xfer-meta">
+                        {live ? `${bytes(t.done)} / ` : ''}
+                        {bytes(t.size)} · {XFER_STATE[t.state]}
+                        {t.message ? ` · ${t.message}` : ''}
+                        {t.state === 'done' && t.folder ? ` · ${t.folder}` : ''}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </Sheet>
+      )}
+
+      {sheet === 'displays' && (
+        <Sheet title="모니터" onClose={() => setSheet(null)}>
+          <ul className="display-list">
+            {displays.map((d, i) => (
+              <li key={d.id}>
+                <button
+                  className={`display-item${d.id === currentDisplay ? ' on' : ''}`}
+                  onClick={() => {
+                    if (d.id !== currentDisplay) send({ t: 'display', id: d.id });
+                    setSheet(null);
+                  }}
+                >
+                  <span className="display-no">{i + 1}</span>
+                  <span className="display-text">
+                    <span>{d.label}</span>
+                    <span className="muted small">
+                      {d.width}x{d.height}
+                      {d.primary ? ' · 주 모니터' : ''}
+                    </span>
+                  </span>
+                  {d.id === currentDisplay && <span className="tag">보는 중</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Sheet>
+      )}
+
       {sheet === 'settings' && (
         <Sheet title="설정" onClose={() => setSheet(null)}>
           <div className="setting">
@@ -610,6 +837,7 @@ export function Remote({ target, standalone, onExit }: Props) {
           </div>
           <p className="muted small">
             {info ? `${info.name} · PC Remote ${info.version}` : ''}
+            {route ? ` · ${route === 'tailscale' ? '외부(Tailscale)' : '같은 네트워크'} ${activeHost}` : ''}
           </p>
         </Sheet>
       )}

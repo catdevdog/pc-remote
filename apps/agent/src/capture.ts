@@ -1,5 +1,6 @@
 // 숨김 캡처 창: 화면을 캡처해 WebRTC로 보내고, DataChannel로 받은 입력을 메인 프로세스로 넘긴다.
 import {
+  DC_FILE_ID,
   DC_INPUT_ID,
   DC_MOVE_ID,
   QUALITY_PRESETS,
@@ -10,6 +11,7 @@ import {
   type StreamConfig,
 } from '@pcremote/protocol';
 import type { CaptureBridge, SessionStartPayload } from './bridge';
+import { setupFileChannel, type FileChannel } from './capture-files';
 
 declare global {
   interface Window {
@@ -26,6 +28,7 @@ interface Session {
   preset: QualityPreset;
   moveCh: RTCDataChannel;
   inputCh: RTCDataChannel;
+  files: FileChannel;
   phone: SessionStartPayload['phoneScreen'];
   pc: RTCPeerConnection;
   stream: MediaStream;
@@ -70,7 +73,7 @@ async function applySenderParams(sess: Session) {
   if (!p.encodings?.length) p.encodings = [{}];
   const enc = p.encodings[0]!;
   enc.maxBitrate = preset.maxBitrate;
-  enc.maxFramerate = sess.cfg.maxFramerate;
+  enc.maxFramerate = Math.min(sess.cfg.maxFramerate, preset.fps);
   enc.scaleResolutionDownBy = scale;
   p.degradationPreference = 'maintain-framerate';
   try {
@@ -223,14 +226,49 @@ async function stop(reason?: string) {
   log('info', `캡처 중지${reason ? `: ${reason}` : ''}`);
 }
 
+/** 메인이 정한 대상 모니터를 캡처한다(setDisplayMediaRequestHandler가 고른다) */
+const captureDisplay = (cfg: StreamConfig) =>
+  navigator.mediaDevices.getDisplayMedia({
+    video: { frameRate: { ideal: cfg.maxFramerate, max: cfg.maxFramerate } },
+    audio: false,
+  });
+
+let switching = false;
+
+/** 캡처 모니터 바꾸기: 새로 캡처해 송신 트랙만 바꾼다(재협상 없음) */
+async function switchDisplay(sess: Session) {
+  if (switching) return;
+  switching = true;
+  try {
+    const stream = await captureDisplay(sess.cfg);
+    const track = stream.getVideoTracks()[0];
+    if (!track) throw new Error('비디오 트랙 없음');
+    if (s !== sess) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    const sender = sess.pc.getSenders().find((x) => x.track?.kind === 'video');
+    if (!sender) throw new Error('송신기 없음');
+    await sender.replaceTrack(track);
+    const old = sess.stream;
+    sess.stream = stream;
+    old.getTracks().forEach((t) => t.stop());
+    track.onended = () => log('warn', '캡처 트랙이 끝났습니다');
+    await applySenderParams(sess);
+    agent.displaySwitched(sess.id, true);
+  } catch (e) {
+    log('error', `모니터 전환 실패: ${(e as Error).message}`);
+    agent.displaySwitched(sess.id, false, (e as Error).message);
+  } finally {
+    switching = false;
+  }
+}
+
 async function start(p: SessionStartPayload) {
   await stop('새 세션');
   const seq = ++startSeq;
   const cfg = p.config;
-  const stream = await navigator.mediaDevices.getDisplayMedia({
-    video: { frameRate: { ideal: cfg.maxFramerate, max: cfg.maxFramerate } },
-    audio: false,
-  });
+  const stream = await captureDisplay(cfg);
   if (seq !== startSeq) {
     stream.getTracks().forEach((t) => t.stop());
     return;
@@ -242,12 +280,14 @@ async function start(p: SessionStartPayload) {
   const pc = new RTCPeerConnection({ iceServers: [] });
   const moveCh = pc.createDataChannel('move', { negotiated: true, id: DC_MOVE_ID, ordered: false, maxRetransmits: 0 });
   const inputCh = pc.createDataChannel('input', { negotiated: true, id: DC_INPUT_ID, ordered: true });
+  const fileCh = pc.createDataChannel('file', { negotiated: true, id: DC_FILE_ID, ordered: true });
   const sess: Session = {
     id: p.sessionId,
     cfg,
     preset: p.preset,
     moveCh,
     inputCh,
+    files: setupFileChannel(p.sessionId, fileCh, agent),
     phone: p.phoneScreen,
     pc,
     stream,
@@ -277,7 +317,10 @@ async function start(p: SessionStartPayload) {
       agent.sendInput(sess.id, msg);
     };
   }
-  inputCh.onopen = () => sendAgent(sess, { t: 'quality', preset: sess.preset });
+  inputCh.onopen = () => {
+    sendAgent(sess, { t: 'quality', preset: sess.preset });
+    agent.channelOpen(sess.id);
+  };
   inputCh.onclose = () => agent.sendInput(sess.id, { t: 'release-all' });
 
   pc.onicecandidate = (e) => agent.sendSignal(sess.id, { t: 'ice', candidate: e.candidate ? e.candidate.toJSON() : null });
@@ -303,6 +346,19 @@ agent.onStart((p) => {
 
 agent.onAgentMsg((id, msg) => {
   if (s?.id === id) sendAgent(s, msg);
+});
+
+agent.onSwitchDisplay((id) => {
+  if (s?.id === id) void switchDisplay(s);
+});
+
+agent.onFileCtl((id, msg) => {
+  if (s?.id === id) s.files.sendCtl(msg);
+});
+
+agent.onFileOut((id, job) => {
+  if (s?.id === id) s.files.sendJob(job);
+  else agent.fileOutProgress(id, job.id, 0, 'error', '연결이 없습니다');
 });
 
 agent.onStop((id) => {

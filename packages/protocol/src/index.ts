@@ -1,7 +1,7 @@
 // 에이전트(PC)와 클라이언트(폰)가 공유하는 메시지 규격.
 // 이 파일이 바뀌면 양쪽을 같이 다시 빌드한다.
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const DEFAULT_PORT = 8787;
 /** UDP 탐색 포트. 폰이 브로드캐스트하면 에이전트가 응답한다 */
 export const DISCOVERY_PORT = 8788;
@@ -13,6 +13,7 @@ export const APK_PATH = '/download/pc-remote.apk';
 /** 협상(negotiated) DataChannel id. 양쪽이 같은 id로 직접 만든다 */
 export const DC_MOVE_ID = 0; // 마우스 이동·커서 위치: 순서 무시, 재전송 없음
 export const DC_INPUT_ID = 1; // 클릭·키·휠·클립보드: 순서 보장, 재전송
+export const DC_FILE_ID = 2; // 파일 전송: 순서 보장, 재전송. 제어는 JSON 문자열, 내용은 바이너리 조각
 
 export const MAX_CLIPBOARD = 100_000;
 
@@ -27,7 +28,26 @@ export const KEY_NAMES = [
 ] as const;
 export type KeyName = (typeof KEY_NAMES)[number];
 
-export type QualityPreset = 'speed' | 'balanced' | 'quality';
+export type QualityPreset = 'saver' | 'speed' | 'balanced' | 'quality';
+export const QUALITY_PRESET_ORDER: readonly QualityPreset[] = ['saver', 'speed', 'balanced', 'quality'];
+
+/** 연결 경로. tailscale = 100.64.0.0/10(CGNAT) 대역 주소로 들어온 연결 */
+export type Route = 'lan' | 'tailscale';
+
+/** 모니터 정보. 크기는 물리 픽셀 */
+export interface DisplayInfo {
+  id: string;
+  label: string;
+  width: number;
+  height: number;
+  primary: boolean;
+}
+
+/** PC가 폰에 알려 주는 접속 주소(재연결·외부 접속용) */
+export interface AgentAddress {
+  host: string;
+  kind: 'lan' | 'hotspot' | 'tailscale';
+}
 
 /** 폰 → PC (DataChannel) */
 export type InputMsg =
@@ -50,7 +70,9 @@ export type InputMsg =
   /** 폰 클립보드 → PC 클립보드 */
   | { t: 'clip-set'; text: string; paste?: boolean }
   /** 화질 프리셋 즉시 변경 */
-  | { t: 'quality'; preset: QualityPreset };
+  | { t: 'quality'; preset: QualityPreset }
+  /** 캡처할 모니터 변경 */
+  | { t: 'display'; id: string };
 
 /** PC → 폰 (DataChannel) */
 export type AgentMsg =
@@ -59,8 +81,34 @@ export type AgentMsg =
   /** PC 클립보드가 바뀜 */
   | { t: 'clip'; text: string }
   /** 현재 화질 프리셋 */
-  | { t: 'quality'; preset: QualityPreset };
+  | { t: 'quality'; preset: QualityPreset }
+  /** 모니터 목록과 캡처 중인 모니터 */
+  | { t: 'displays'; list: DisplayInfo[]; current: string };
 
+// ── 파일 전송(DataChannel 'file') ─────────────────────────────────────
+// 보내는 쪽은 한 번에 한 파일씩 보낸다: f-start → 바이너리 조각들 → f-end.
+// 방향마다 한 줄로만 흐르므로 바이너리 조각에는 id를 붙이지 않는다.
+
+export const FILE_CHUNK = 64 * 1024;
+export const MAX_FILE_NAME = 150;
+/** 한 번에 받을 수 있는 PC 복사 파일 수 */
+export const MAX_PULL_FILES = 50;
+
+export type FileMsg =
+  /** 파일 보내기 시작 */
+  | { t: 'f-start'; id: string; name: string; size: number; mime: string }
+  /** 마지막 조각까지 보냄 */
+  | { t: 'f-end'; id: string }
+  /** 받는 쪽이 저장을 마침. name은 실제 저장된 이름(중복 시 바뀜) */
+  | { t: 'f-saved'; id: string; name: string }
+  /** 어느 쪽이든 전송 취소 */
+  | { t: 'f-cancel'; id: string; reason?: string }
+  /** 받는 쪽 오류 */
+  | { t: 'f-error'; id: string; message: string }
+  /** 폰 → PC: PC 클립보드에 복사된 파일(탐색기에서 Ctrl+C)을 보내 달라 */
+  | { t: 'f-pull' }
+  /** PC → 폰: 보낼 파일 목록(f-pull 응답, 또는 PC에서 직접 보낼 때) */
+  | { t: 'f-list'; files: { name: string; size: number }[]; skipped?: number; message?: string };
 /** 시그널링(WebSocket) 메시지 */
 export type SignalMsg =
   // 폰 → PC
@@ -74,6 +122,8 @@ export type SignalMsg =
       screen: { long: number; short: number };
     }
   | { t: 'auth'; mac: string }
+  /** mac = HMAC(pinDigest, pinPayload) */
+  | { t: 'pin'; mac: string }
   | { t: 'pair-request'; deviceName: string }
   // PC → 폰
   | { t: 'challenge'; nonce: string }
@@ -81,14 +131,36 @@ export type SignalMsg =
   /** PC에서 승인을 기다리는 중. 같은 숫자가 PC 화면에도 보인다 */
   | { t: 'pair-pending'; code: string }
   | { t: 'paired'; deviceId: string; key: string }
-  | { t: 'ready'; sessionId: string; agentId: string; agentName: string }
+  /** 외부 접속 PIN 확인 요청 */
+  | { t: 'pin-required'; nonce: string }
+  | {
+      t: 'ready';
+      sessionId: string;
+      agentId: string;
+      agentName: string;
+      route: Route;
+      /** 이 PC에 접속할 수 있는 주소들. 폰은 저장해 두고 재연결 때 차례로 시도한다 */
+      addresses: AgentAddress[];
+      /** PC가 받은 파일을 저장하는 폴더 이름(표시용) */
+      saveDir: string;
+    }
   // 양방향
   /** sig: HMAC(기기 키, SDP의 DTLS 지문). 중간자 공격 방지 */
   | { t: 'sdp'; sdp: RTCSessionDescriptionInit; sig?: string }
   | { t: 'ice'; candidate: RTCIceCandidateInit | null }
   | {
       t: 'error';
-      code: 'bad-version' | 'unpaired' | 'auth-failed' | 'denied' | 'locked' | 'replaced' | 'bad-signature' | 'internal';
+      code:
+        | 'bad-version'
+        | 'unpaired'
+        | 'auth-failed'
+        | 'pin-failed'
+        | 'external-off'
+        | 'denied'
+        | 'locked'
+        | 'replaced'
+        | 'bad-signature'
+        | 'internal';
       message: string;
     }
   | { t: 'bye' };
@@ -134,11 +206,15 @@ export const DEFAULT_STREAM_CONFIG: StreamConfig = {
   contentHint: 'motion',
 };
 
-/** 화질 프리셋별 송신 파라미터 */
-export const QUALITY_PRESETS: Record<QualityPreset, { maxBitrate: number; longSide: number; hint: StreamConfig['contentHint'] }> = {
-  speed: { maxBitrate: 6_000_000, longSide: 1280, hint: 'motion' },
-  balanced: { maxBitrate: 15_000_000, longSide: 1920, hint: 'motion' },
-  quality: { maxBitrate: 25_000_000, longSide: 2560, hint: 'text' },
+/** 화질 프리셋별 송신 파라미터. saver는 외부(LTE 등) 접속용 */
+export const QUALITY_PRESETS: Record<
+  QualityPreset,
+  { maxBitrate: number; longSide: number; fps: number; hint: StreamConfig['contentHint'] }
+> = {
+  saver: { maxBitrate: 2_500_000, longSide: 1280, fps: 30, hint: 'detail' },
+  speed: { maxBitrate: 6_000_000, longSide: 1280, fps: 60, hint: 'motion' },
+  balanced: { maxBitrate: 15_000_000, longSide: 1920, fps: 60, hint: 'motion' },
+  quality: { maxBitrate: 25_000_000, longSide: 2560, fps: 60, hint: 'text' },
 };
 
 /** 송신 측 통계(에이전트 캡처 창 → 메인) */
@@ -163,6 +239,11 @@ export interface SenderStats {
 
 export const authPayload = (nonce: string, deviceId: string) => `pcr-auth:${deviceId}:${nonce}`;
 
+/** 외부 접속 PIN: PC는 pinDigest만 저장하고, 폰은 입력한 PIN으로 같은 값을 만든다 */
+export const pinDigestInput = (agentId: string, pin: string) => `pcr-pin-digest:${agentId}:${pin}`;
+export const pinPayload = (nonce: string, deviceId: string) => `pcr-pin:${deviceId}:${nonce}`;
+export const PIN_PATTERN = /^\d{4,8}$/;
+
 /** SDP의 a=fingerprint 줄을 모아 서명 대상 문자열을 만든다 */
 export function fingerprintPayload(sdp: string): string {
   const fps = sdp
@@ -171,6 +252,14 @@ export function fingerprintPayload(sdp: string): string {
     .map((l) => l.trim().toLowerCase());
   return `pcr-fp:${[...new Set(fps)].sort().join('|')}`;
 }
+
+/** Tailscale 등이 쓰는 CGNAT 대역(100.64.0.0/10) */
+export function isCgnatIPv4(ip: string): boolean {
+  const p = ip.split('.').map(Number);
+  return p.length === 4 && p[0] === 100 && (p[1] ?? 0) >= 64 && (p[1] ?? 0) <= 127 && p.every((n) => Number.isInteger(n) && n >= 0 && n <= 255);
+}
+
+export const routeOf = (ip: string): Route => (isCgnatIPv4(ip) ? 'tailscale' : 'lan');
 
 export function isPrivateIPv4(ip: string): boolean {
   const p = ip.split('.').map(Number);
